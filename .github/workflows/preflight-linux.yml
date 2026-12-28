@@ -1,0 +1,88 @@
+name: Preflight (Linux, source + patch series)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CORE_REF: 484b8a6c688ff05271750ee98a81ebfb4a422453
+  SHENG_REF: 1b09355ba2d2ddff138573d483cca2ad27b5903f
+  UEFI_REF: 76af4c5b70de883360a86f5a81f2214bd151ebad
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out this board repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Arrange the checkouts/<name> and inputs/ layout expected by board drivers
+        run: |
+          set -euo pipefail
+          export WORKSPACE_ROOT="$RUNNER_TEMP/iceland-ws"
+          export BOARD_DIR="$WORKSPACE_ROOT/checkouts/UniXNU-iceland-12g"
+          export CORE_DIR="$WORKSPACE_ROOT/checkouts/UniXNU"
+          export SHENG_DIR="$WORKSPACE_ROOT/checkouts/UniXNU-sheng"
+          export UEFI_DIR="$RUNNER_TEMP/iceland-uefi"
+          mkdir -p "$WORKSPACE_ROOT/checkouts" "$WORKSPACE_ROOT/inputs/gpu-fw" "$WORKSPACE_ROOT/inputs/touch-fw"
+          mv "$GITHUB_WORKSPACE" "$BOARD_DIR"
+          mkdir -p "$GITHUB_WORKSPACE"
+          {
+            echo "WORKSPACE_ROOT=$WORKSPACE_ROOT"
+            echo "BOARD_DIR=$BOARD_DIR"
+            echo "CORE_DIR=$CORE_DIR"
+            echo "SHENG_DIR=$SHENG_DIR"
+            echo "UEFI_DIR=$UEFI_DIR"
+            echo "UNIXNU_DEVICE=$BOARD_DIR"
+            echo "UNIXNU_UEFI=$UEFI_DIR"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Install minimal host tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git jq ca-certificates
+          python3 --version
+          git --version
+
+      - name: Clone UniXNU, UniXNU-sheng and patch UEFI
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone --no-tags https://github.com/UniXNU/UniXNU.git "$CORE_DIR"
+          git -C "$CORE_DIR" checkout --detach "$CORE_REF"
+          git -C "$CORE_DIR" submodule update --init --recursive -- drivers/DarwinBoot drivers/QcomGeniSpi
+
+          git clone --no-tags https://github.com/UniXNU/UniXNU-sheng.git "$SHENG_DIR"
+          git -C "$SHENG_DIR" checkout --detach "$SHENG_REF"
+          git -C "$SHENG_DIR" submodule update --init --recursive -- \
+            drivers/Ath12kWifi drivers/ShengHidInput drivers/QcaBluetooth drivers/QcomDwc3 drivers/QcomIris
+
+          git clone --no-tags https://github.com/UniXNU/uefi-iceland.git "$UEFI_DIR"
+          git -C "$UEFI_DIR" checkout --detach "$UEFI_REF"
+          git -C "$UEFI_DIR" apply --check "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
+          git -C "$UEFI_DIR" apply "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
+          echo "UEFI 12GB memory-map patch applied cleanly on $UEFI_REF"
+
+      - name: Fetch dependencies and verify patch series (Linux)
+        working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig iceland_macos_defconfig -D "$BOARD_DIR"
+          ./unixnu fetch -D "$BOARD_DIR"
+          ./unixnu release --check --no-deps -D "$BOARD_DIR"
