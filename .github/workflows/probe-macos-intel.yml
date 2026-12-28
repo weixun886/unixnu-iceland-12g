@@ -1,0 +1,22 @@
+name: Probe macOS Intel runners
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Report image, architecture and Xcode
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
