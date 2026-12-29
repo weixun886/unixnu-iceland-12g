@@ -772,10 +772,9 @@ jobs:
               if s.count('def main():\n') != 1:
                   raise SystemExit('unexpected legacy main marker')
               s = s.replace('def main():\n', helper + 'def main():\n', 1)
-              for marker in ("    run(cmd, cwd=c_rec['directory'])\n", "    run(cmd, cwd=rec['directory'])\n"):
-                  if s.count(marker) != 1:
-                      raise SystemExit('legacy compile marker missing: ' + marker.strip())
-                  s = s.replace(marker, '    cmd += sdk_fallback_flags()\n' + marker, 1)
+              if s.count('*extra]') != 2:
+                  raise SystemExit('legacy compile argument markers not found')
+              s = s.replace('*extra]', '*extra, *sdk_fallback_flags()]')
               compile(s, str(lp), 'exec')
               lp.write_text(s)
           print('legacy display SDK fallback ready')
