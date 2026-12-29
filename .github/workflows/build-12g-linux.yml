@@ -57,6 +57,8 @@ jobs:
       UNIXNU_TOOLCHAIN: /opt/unixnu-linux
       UNIXNU_IPSW_JOBS: "16"
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || inputs.unique_chip_id }}
+      UNIXNU_LINUX_SDK_VERSION: "27.0"
+      UNIXNU_LINUX_DARWIN_TRIPLE: "arm64e-apple-ios27.0"
     defaults:
       run:
         shell: bash
@@ -653,6 +655,44 @@ jobs:
               p.write_text(s)
           compile(s, str(p), 'exec')
           print('prepare-xnu.py ptrauth compatibility patch ready')
+          PY
+
+      - name: Align Linux clang target with the macOS profile
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          core = Path(os.environ['CORE_DIR'])
+          kp = core / 'scripts/unixnu/kernel.py'
+          s = kp.read_text()
+          old_sdk = "'UNIXNU_SDK_VERSION': '17.0'"
+          new_sdk = "'UNIXNU_SDK_VERSION': os.environ.get('UNIXNU_LINUX_SDK_VERSION', '17.0')"
+          old_triple = "'DARWIN_TRIPLE': 'arm64-apple-ios17.0'"
+          new_triple = "'DARWIN_TRIPLE': os.environ.get('UNIXNU_LINUX_DARWIN_TRIPLE', 'arm64-apple-ios17.0')"
+          if old_sdk in s:
+              s = s.replace(old_sdk, new_sdk, 1)
+          elif new_sdk not in s:
+              raise SystemExit('linux_env SDK marker not found')
+          if old_triple in s:
+              s = s.replace(old_triple, new_triple, 1)
+          elif new_triple not in s:
+              raise SystemExit('linux_env triple marker not found')
+          compile(s, str(kp), 'exec')
+          kp.write_text(s)
+          np = core / 'scripts/linux/prepare-xnu.py'
+          t = np.read_text()
+          if 'import os\n' not in t:
+              t = t.replace('from pathlib import Path\nimport shutil\n', 'from pathlib import Path\nimport os\nimport shutil\n', 1)
+          old2 = "'-target', 'arm64-apple-ios17.0', '-arch', 'arm64',"
+          new2 = """'-target', f'{os.environ.get("UNIXNU_XNU_ARCH", "arm64")}-apple-ios{os.environ.get("UNIXNU_IOS_VERSION", "17.0")}', '-arch', os.environ.get("UNIXNU_XNU_ARCH", "arm64"),"""
+          if old2 in t:
+              t = t.replace(old2, new2, 1)
+          elif new2 not in t:
+              raise SystemExit('prepare-xnu target marker not found')
+          compile(t, str(np), 'exec')
+          np.write_text(t)
+          print('linux kernel and libcc targets aligned with the macOS profile')
           PY
 
       - name: Write local build configuration
