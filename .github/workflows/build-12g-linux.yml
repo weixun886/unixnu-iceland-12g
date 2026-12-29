@@ -59,6 +59,7 @@ jobs:
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || inputs.unique_chip_id }}
       UNIXNU_LINUX_SDK_VERSION: "27.0"
       UNIXNU_LINUX_DARWIN_TRIPLE: "arm64e-apple-ios27.0"
+      ICELAND_MACOS_SDK: "${{ runner.temp }}/macos-sdk/MacOSX26.1.sdk"
     defaults:
       run:
         shell: bash
@@ -695,7 +696,7 @@ jobs:
           print('linux kernel and libcc targets aligned with the macOS profile')
           PY
 
-      - name: Capture full clang crashes and retry C++ with gnu++20
+      - name: Capture full compiler failure output
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -709,16 +710,8 @@ jobs:
               res = subprocess.run(argv, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
               if res.returncode != 0:
-                  crashed = res.returncode < 0 or 'clang frontend command failed due to signal' in res.stdout
-                  if crashed and '-std=gnu++2b' in argv:
-                      log = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'clang-crash.full.log'
-                      log.write_text(res.stdout)
-                      retry = [('-std=gnu++20' if a == '-std=gnu++2b' else a) for a in argv]
-                      retry_res = subprocess.run(retry, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
-                      if retry_res.returncode == 0:
-                          print('retried crashed C++ compile with -std=gnu++20: ' + ' '.join(argv), flush=True)
-                          return retry_res.stdout
-                      raise SystemExit(f'Command failed ({res.returncode}): {cmd}\n--- full original output ---\n{res.stdout}\n--- gnu++20 retry ({retry_res.returncode}) ---\n{retry_res.stdout}')
+                  log = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'clang-crash.full.log'
+                  log.write_text(res.stdout)
                   raise SystemExit(f'Command failed ({res.returncode}): {cmd}\n{res.stdout}')
               return res.stdout
           '''
@@ -727,9 +720,100 @@ jobs:
               s, n = pattern.subn(lambda m: new, s, count=1)
               if n != 1:
                   raise SystemExit('legacy-display run() not found')
-          compile(s, str(p), 'exec')
-          p.write_text(s)
-          print('legacy-display compiler crash diagnostics installed')
+              compile(s, str(p), 'exec')
+              p.write_text(s)
+          print('legacy-display full failure output installed')
+          PY
+
+      - name: Provide real macOS SDK headers to HID and GPU builds
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          board = Path(os.environ['BOARD_DIR'])
+
+          new_run = r'''def run(cmd, **kw):
+              argv = [str(x) for x in cmd]
+              res = subprocess.run(argv, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+              if res.returncode != 0:
+                  log = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'clang-crash.full.log'
+                  log.write_text(res.stdout)
+                  raise SystemExit(f'Command failed ({res.returncode}): {cmd}\n{res.stdout}')
+              return res.stdout
+          '''
+
+          def patch_run(text):
+              if 'clang-crash.full.log' in text:
+                  return text
+              pattern = re.compile(r"def run\(cmd, \*\*kw\):\n(?:.*\n)*?    return res\.stdout\n", re.M)
+              text, n = pattern.subn(lambda m: new_run, text, count=1)
+              if n != 1:
+                  raise SystemExit('run() marker not found')
+              return text
+
+          helper = r'''def sdk_fallback_flags():
+              root = os.environ.get('ICELAND_MACOS_SDK')
+              if root:
+                  headers = Path(root) / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
+                  if headers.is_dir():
+                      return ['-idirafter', str(headers)]
+              return []
+
+
+          '''
+
+          # 1) Legacy display: real SDK fallback for every compile_c/compile_cpp call.
+          lp = board / 'package/build-iceland-legacy-display.py'
+          s = lp.read_text()
+          if 'ICELAND_MACOS_SDK' not in s:
+              if s.count('def main():\n') != 1:
+                  raise SystemExit('unexpected legacy main marker')
+              s = s.replace('def main():\n', helper + 'def main():\n', 1)
+              for marker in ("    run(cmd, cwd=c_rec['directory'])\n", "    run(cmd, cwd=rec['directory'])\n"):
+                  if s.count(marker) != 1:
+                      raise SystemExit('legacy compile marker missing: ' + marker.strip())
+                  s = s.replace(marker, '    cmd += sdk_fallback_flags()\n' + marker, 1)
+              compile(s, str(lp), 'exec')
+              lp.write_text(s)
+          print('legacy display SDK fallback ready')
+
+          # 2) Touch builder: supply IOGraphicsTypes.h from the real macOS SDK to NativeHidInput.cpp.
+          tp = board / 'package/touch/build_touch.py'
+          t = tp.read_text()
+          if 'ICELAND_MACOS_SDK' not in t:
+              old = "    includes = ['-I', str(hid_inc), '-idirafter', str(sdk_kernel)]\n"
+              add = ("    real_sdk = os.environ.get('ICELAND_MACOS_SDK')\n"
+                     "    if real_sdk:\n"
+                     "        real_headers = Path(real_sdk) / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'\n"
+                     "        if real_headers.is_dir():\n"
+                     "            includes += ['-idirafter', str(real_headers)]\n")
+              if t.count(old) != 1:
+                  raise SystemExit('touch includes marker not found')
+              t = t.replace(old, old + add, 1)
+              compile(t, str(tp), 'exec')
+              tp.write_text(t)
+          print('touch real-SDK header fallback ready')
+
+          # 3) Adreno: full failure report and the real SDK fallback in common_includes.
+          ap = board / 'package/build-iceland-adreno840.py'
+          a = ap.read_text()
+          a = patch_run(a)
+          if 'ICELAND_MACOS_SDK' not in a:
+              marker = "    def compile_cpp(src: Path, dst: Path, extra=()):"
+              block = ("    real_sdk = os.environ.get('ICELAND_MACOS_SDK')\n"
+                       "    if real_sdk:\n"
+                       "        real_headers = Path(real_sdk) / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'\n"
+                       "        if real_headers.is_dir():\n"
+                       "            common_includes += ('-idirafter', str(real_headers))\n\n")
+              if a.count(marker) != 1:
+                  raise SystemExit('adreno compile marker not found')
+              a = a.replace(marker, block + marker, 1)
+          compile(a, str(ap), 'exec')
+          ap.write_text(a)
+          print('adreno SDK fallback ready')
           PY
 
       - name: Write local build configuration
