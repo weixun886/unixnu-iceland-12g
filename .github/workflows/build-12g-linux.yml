@@ -695,6 +695,43 @@ jobs:
           print('linux kernel and libcc targets aligned with the macOS profile')
           PY
 
+      - name: Capture full clang crashes and retry C++ with gnu++20
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          p = Path(os.environ['BOARD_DIR']) / 'package/build-iceland-legacy-display.py'
+          s = p.read_text()
+          new = r'''def run(cmd, **kw):
+              argv = [str(x) for x in cmd]
+              res = subprocess.run(argv, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+              if res.returncode != 0:
+                  crashed = res.returncode < 0 or 'clang frontend command failed due to signal' in res.stdout
+                  if crashed and '-std=gnu++2b' in argv:
+                      log = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'clang-crash.full.log'
+                      log.write_text(res.stdout)
+                      retry = [('-std=gnu++20' if a == '-std=gnu++2b' else a) for a in argv]
+                      retry_res = subprocess.run(retry, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+                      if retry_res.returncode == 0:
+                          print('retried crashed C++ compile with -std=gnu++20: ' + ' '.join(argv), flush=True)
+                          return retry_res.stdout
+                      raise SystemExit(f'Command failed ({res.returncode}): {cmd}\n--- full original output ---\n{res.stdout}\n--- gnu++20 retry ({retry_res.returncode}) ---\n{retry_res.stdout}')
+                  raise SystemExit(f'Command failed ({res.returncode}): {cmd}\n{res.stdout}')
+              return res.stdout
+          '''
+          if 'clang-crash.full.log' not in s:
+              pattern = re.compile(r"def run\(cmd, \*\*kw\):\n(?:.*\n)*?    return res\.stdout\n", re.M)
+              s, n = pattern.subn(lambda m: new, s, count=1)
+              if n != 1:
+                  raise SystemExit('legacy-display run() not found')
+          compile(s, str(p), 'exec')
+          p.write_text(s)
+          print('legacy-display compiler crash diagnostics installed')
+          PY
+
       - name: Write local build configuration
         run: |
           set -euo pipefail
@@ -883,6 +920,7 @@ jobs:
           path: |
             ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/**/logs/*.log
             ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/**/build/*.log
+            ${{ runner.temp }}/clang-crash.full.log
           if-no-files-found: warn
           retention-days: 7
 
