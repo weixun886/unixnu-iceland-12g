@@ -204,6 +204,23 @@ jobs:
           fi
           sha256sum "$WORKSPACE_ROOT/inputs/gpu-fw/"* "$WORKSPACE_ROOT/inputs/touch-fw/"*
 
+      - name: Fix Ath12k dp-bank-profile patch context
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ["SHENG_DIR"]) / "drivers/Ath12kWifi/tools/patches/ath12k-dp-bank-profile-null.patch"
+          s = p.read_text()
+          marker = "@@ -388,14 +392,24 @@\n"
+          if marker in s:
+              s = s.replace(marker, "@@ -388,15 +392,25 @@\n", 1)
+              if not s.endswith("\n"):
+                  s += "\n"
+              s += " \n"
+              p.write_text(s)
+          print("patched", p)
+          PY
+
       - name: Prebuild Ath12k Wi-Fi kernel objects
         env:
           GITHUB_TOKEN: ${{ github.token }}
