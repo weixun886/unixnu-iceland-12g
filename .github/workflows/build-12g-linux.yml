@@ -31,6 +31,11 @@ on:
         description: Optional public artifact ZIP that contains data.dbr at its root
         required: false
         default: "https://nightly.link/liuliujustin8-ly/UniXNU-iceland/actions/runs/52266471555/iceland-macos-27.zip"
+      build_userdata:
+        description: Also build SHNGROOT userdata-root.img (macOS root volumes; large artifact)
+        required: true
+        type: boolean
+        default: true
       allow_fw_mismatch:
         description: Allow the newer OPD2513 GPU firmware hashes
         required: true
@@ -402,6 +407,231 @@ jobs:
               print("runtime helpers already pinned")
           PY
 
+      - name: Install rcodesign codesign shim
+        run: |
+          set -euo pipefail
+          TOOLS="$RUNNER_TEMP/codesign-tools"
+          mkdir -p "$TOOLS"
+          RC_TAR="$RUNNER_TEMP/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          RC_URL="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RC_TAR" "$RC_URL"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RC_TAR" | sha256sum -c -
+          tar -xzf "$RC_TAR" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign" "$TOOLS/rcodesign"
+          cat > "$TOOLS/codesign" <<'PY'
+          #!/usr/bin/env python3
+          """Linux codesign shim for UniXNU runtime helpers.
+
+          Only the macOS runtime work directory (/runtime/) is handled. Everywhere else
+          the shim stays a no-op like the toolchain's /usr/bin/codesign, which XNU's
+          SETUP host tools rely on. Signing is ad-hoc via rcodesign; CDHash is printed in
+          Apple's 40-hex form (the first 20 bytes of the SHA-256 CodeDirectory).
+          """
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          RC = os.environ.get('RCODESIGN')
+          if not RC or not Path(RC).is_file():
+              print('codesign shim: RCODESIGN is not set to a file', file=sys.stderr)
+              sys.exit(127)
+
+
+          def split_args(argv):
+              mode = None
+              target = None
+              opts = {}
+              i = 0
+              while i < len(argv):
+                  a = argv[i]
+                  if a in ('--sign', '-s'):
+                      mode = 'sign'
+                      opts['sign'] = argv[i + 1] if i + 1 < len(argv) else ''
+                      i += 2
+                      continue
+                  if a.startswith('--sign='):
+                      mode = 'sign'
+                      opts['sign'] = a.split('=', 1)[1]
+                      i += 1
+                      continue
+                  if a == '--verify':
+                      mode = 'verify'
+                      i += 1
+                      continue
+                  if a in ('--display', '-d'):
+                      mode = 'display'
+                      i += 1
+                      continue
+                  if a == '--remove-signature':
+                      mode = 'remove'
+                      i += 1
+                      continue
+                  if a in ('--identifier', '-i'):
+                      opts['identifier'] = argv[i + 1] if i + 1 < len(argv) else ''
+                      i += 2
+                      continue
+                  if a.startswith('--identifier='):
+                      opts['identifier'] = a.split('=', 1)[1]
+                      i += 1
+                      continue
+                  if a == '--pagesize':
+                      opts['pagesize'] = argv[i + 1] if i + 1 < len(argv) else ''
+                      i += 2
+                      continue
+                  if a == '--entitlements':
+                      opts['entitlements'] = argv[i + 1] if i + 1 < len(argv) else ''
+                      i += 2
+                      continue
+                  if a == '--detached':
+                      opts['detached'] = argv[i + 1] if i + 1 < len(argv) else ''
+                      i += 2
+                      continue
+                  if a in ('--digest-algorithm', '--options', '--timestamp'):
+                      i += 2
+                      continue
+                  if a in ('--force', '--strict', '--deep', '--verbose', '--verbose=4'):
+                      i += 1
+                      continue
+                  if a.startswith('--'):
+                      # Unknown switches are not part of the runtime sign/verify paths.
+                      i += 1
+                      continue
+                  if target is None:
+                      target = a
+                  else:
+                      opts.setdefault('extra', []).append(a)
+                  i += 1
+              return mode, target, opts
+
+
+          def in_runtime(target):
+              if not target:
+                  return False
+              path = Path(target).resolve()
+              return 'runtime' in path.parts or path.name in ('unixnu-absentd', 'apfs_boot_util')
+
+
+          def print_info(target):
+              result = subprocess.run([RC, 'print-signature-info', target],
+                                      capture_output=True, text=True)
+              return result.returncode, result.stdout, result.stderr
+
+
+          def main():
+              mode, target, opts = split_args(sys.argv[1:])
+              if not in_runtime(target):
+                  # Match the toolchain's no-op shim for XNU SETUP host tools.
+                  return 0
+              if mode is None:
+                  return 0
+              if mode == 'remove':
+                  return 0
+              if opts.get('detached'):
+                  print('codesign shim: detached signing is not supported', file=sys.stderr)
+                  return 1
+              if mode == 'sign':
+                  if opts.get('sign') != '-':
+                      print('codesign shim: only ad-hoc signing (identity -) is supported', file=sys.stderr)
+                      return 1
+                  pagesize = opts.get('pagesize', '4096')
+                  if pagesize not in ('4096', '4096.0'):
+                      print('codesign shim: unsupported pagesize ' + pagesize, file=sys.stderr)
+                      return 1
+                  command = [RC, 'sign', '--digest', 'sha256']
+                  if opts.get('identifier'):
+                      command += ['--binary-identifier', opts['identifier']]
+                  ent = opts.get('entitlements')
+                  if ent and ent not in ('-', ':-'):
+                      command += ['--entitlements-xml-file', ent]
+                  command.append(target)
+                  return subprocess.run(command).returncode
+              if mode == 'verify':
+                  code, out, err = print_info(target)
+                  if code != 0 or 'CodeDirectory' not in out or 'signature: null' in out:
+                      print('codesign shim: no valid code signature in ' + target, file=sys.stderr)
+                      return 1
+                  return 0
+              if mode == 'display':
+                  if opts.get('entitlements'):
+                      print('codesign shim: entitlement display is not supported', file=sys.stderr)
+                      return 1
+                  code, out, err = print_info(target)
+                  if code != 0:
+                      print('codesign shim: codesign display failed: ' + err.strip(), file=sys.stderr)
+                      return 1
+                  match = re.search(
+                      r'slot: CodeDirectory \(0\)\s*\n'
+                      r'\s*magic: [0-9a-f]+\s*\n'
+                      r'\s*length: \d+\s*\n'
+                      r'\s*sha1: [0-9a-f]+\s*\n'
+                      r'\s*sha256: ([0-9a-f]{64})', out)
+                  if not match:
+                      print('codesign shim: no CDHash for ' + target, file=sys.stderr)
+                      return 1
+                  # Apple's CDHash is 20 bytes: the first half of the SHA-256 CodeDirectory hash.
+                  print('CDHash=' + match.group(1)[:40], file=sys.stderr)
+                  return 0
+              return 0
+
+
+          if __name__ == '__main__':
+              sys.exit(main())
+          PY
+          chmod 0755 "$TOOLS/codesign"
+          echo "PATH=$TOOLS:$PATH" >> "$GITHUB_ENV"
+          echo "RCODESIGN=$TOOLS/rcodesign" >> "$GITHUB_ENV"
+          "$TOOLS/rcodesign" --version
+
+      - name: Trim macOS runtime add-ons for first boot
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ['CORE_DIR']) / 'scripts/build-boot-runtime.py'
+          s = p.read_text()
+          start = s.index("        absent_report = None\n")
+          end = s.index("        test_scripts = os.environ.get('UNIXNU_MACOS_TEST')\n", start)
+          block = r'''        absent_report = None
+                  music_report = None
+                  ids_report = None
+                  airdrop_report = None
+                  corefp_report = None
+                  power_bridge_report = None
+                  if request.get('target') == 'macos27' and addon is not None:
+                      absent = work / 'absent'
+                      script('absent-service/build.py', absent, 'macos27', '--pagesize', str(pagesize))
+                      absent_report = json.loads((absent / 'report.json').read_text())
+                      candidate = work / 'absent-addon.bin'
+                      script('addon-add-dir.py', addon, candidate, 'bin', absent / 'bin')
+                      addon = out / 'absent-addon.bin'
+                      candidate.replace(addon)
+                      (out / 'absent-service.json').write_bytes((absent / 'report.json').read_bytes())
+                      template = work / 'user-template'
+                      template.mkdir()
+                      (template / '.skipbuddy').write_bytes(b'\n')
+                      candidate = work / 'template-addon.bin'
+                      script('addon-add-dir.py', addon, candidate, 'Library/User Template/Non_localized', template)
+                      addon = out / 'template-addon.bin'
+                      candidate.replace(addon)
+                      if request.get('airplay_sw_encoder', True):
+                          airplay_prefs = work / 'airplay-sw-prefs'
+                          airplay_prefs.mkdir()
+                          for pref_name, pref_body in airplay_sw_encoder_prefs().items():
+                              (airplay_prefs / pref_name).write_bytes(plistlib.dumps(pref_body, fmt=plistlib.FMT_XML))
+                          candidate = work / 'airplay-sw-prefs-addon.bin'
+                          script('addon-add-dir.py', addon, candidate, 'Library/Preferences', airplay_prefs)
+                          addon = out / 'airplay-sw-prefs-addon.bin'
+                          candidate.replace(addon)
+          '''
+          s = s[:start] + block + s[end:]
+          compile(s, str(p), 'exec')
+          p.write_text(s)
+          print('trimmed optional macOS runtime add-ons; kept absentd, boot shim, user template')
+          PY
+
       - name: Write local build configuration
         run: |
           set -euo pipefail
@@ -434,30 +664,135 @@ jobs:
           ./unixnu bootimg -D "$BOARD_DIR" --uefi "$UEFI_DIR" --target DEBUG
           df -h /
 
-      - name: Stage build outputs
+      - name: Pack OnePlus ABL v4 embedded-FAT boot image (boot-opd2513-embedded.img)
+        if: ${{ steps.release.outcome == 'success' }}
+        id: embedded_boot
+        working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/embedded-boot/boot-opd2513-embedded.img"
+          python3 "$BOARD_DIR/scripts/12g/pack-opd2513-bootimg.py" \
+            --core "$CORE_DIR" --uefi "$UEFI_DIR" --board "$BOARD_DIR" --output "$out"
+          ls -lh "$RUNNER_TEMP/embedded-boot/"
+
+      - name: Build userdata (SHNGROOT OS/SystemOS/App image)
+        if: ${{ inputs.build_userdata && steps.release.outcome == 'success' }}
+        id: userdata
+        working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu build userdata -D "$BOARD_DIR" --target DEBUG
+          df -h "$CORE_DIR"
+
+      - name: Stage downloadable images, manifests, logs and compressed userdata parts
         if: always() && steps.layout.outcome == 'success'
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/dist-images"
           python3 - <<'PY'
-          import os, shutil
+          import hashlib, json, os, re, shutil, subprocess
           from pathlib import Path
           core = Path(os.environ['CORE_DIR'])
-          out = core / 'out'
-          dest = Path(os.environ['RUNNER_TEMP']) / 'dist-images'
-          names = ['boot.img', 'payload.img', 'kernel.macho', 'package.manifest.json', 'boot.json']
+          import sys
+          sys.path.insert(0, str(core / 'scripts'))
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          from unixnu import payload, pipeline, userdata
+
+          ctx = Context(parser().parse_args(['status', '-D', os.environ['BOARD_DIR'], '--json']))
+          stage = Path(os.environ['RUNNER_TEMP']) / 'dist-images'
+          logs_dir = Path(os.environ['RUNNER_TEMP']) / 'dist-logs'
+          shutil.rmtree(stage, ignore_errors=True)
+          shutil.rmtree(logs_dir, ignore_errors=True)
+          stage.mkdir(parents=True)
+          logs_dir.mkdir(parents=True)
+
+          candidates = [
+              pipeline.outputs(ctx)['boot.img'],
+              pipeline.outputs(ctx)['payload.img'],
+              pipeline.outputs(ctx)['kernel.macho'],
+              ctx.work / 'package.manifest.json',
+              payload.paths(ctx)[2],
+              ctx.work / 'runtime/inputs.json',
+              ctx.work / 'runtime/generated.json',
+          ]
+          ud_img, ud_json = userdata.paths(ctx)[1], userdata.paths(ctx)[2]
+          candidates.append(ud_json)
           copied = []
-          for name in names:
-              matches = sorted(out.rglob(name))
-              if matches:
-                  shutil.copyfile(matches[0], dest / name)
-                  copied.append(name)
-          print('staged:', ', '.join(copied) if copied else '(nothing)')
-          for match in sorted(out.rglob('data.dbr')):
-              shutil.copyfile(match, dest / 'data.dbr')
-              break
+          for p in candidates:
+              if p.is_file() and p.stat().st_size < 8 * 1024**3:
+                  shutil.copyfile(p, stage / p.name)
+                  copied.append(p.name)
+          for cand in [Path(os.environ['RUNNER_TEMP']) / 'iceland-seed/data.dbr']:
+              if cand.is_file() and cand.stat().st_size < 1024**3:
+                  shutil.copyfile(cand, stage / 'data-seed.dbr')
+                  copied.append('data-seed.dbr')
+          extra = Path(os.environ['RUNNER_TEMP']) / 'embedded-boot'
+          if extra.is_dir():
+              for f in extra.iterdir():
+                  if f.is_file():
+                      shutil.copyfile(f, stage / f.name)
+                      copied.append(f.name)
+          (stage / 'COLLECTED-FILES.txt').write_text('\n'.join(copied) + '\n')
+
+          # WARNING note: core generates userdata-root.json with flash_command pointing to
+          # fastboot flash userdata. On plan-B that command is WRONG and destructive.
+          (stage / 'READ-ME-BEFORE-FLASHING.txt').write_text(
+              'NEVER run "fastboot flash userdata userdata-root.img" for the plan-B 84 GiB layout!\n'
+              'userdata-root.img (SHNGROOT) belongs to the GPT partition labeled "unixnu",\n'
+              'not Android userdata. Do NOT flash your active Android slot (confirm with fastboot getvar current-slot; tested unit active slot was _a).\n'
+              'Test boot from the active _a slot first:\n'
+              '  1) fastboot boot boot.img\n'
+              '  2) If the OnePlus Android 16 ABL replaces/drops the ramdisk and it bounces back to fastboot,\n'
+              '     try: fastboot boot boot-opd2513-embedded.img\n'
+              '     (uses the uefi-iceland OPD2513P FAT trailer inside the kernel span, empty ramdisk slot).\n'
+              'Confirm your model, slot and GPT with scripts/12g/collect-device-info.sh before any flash.\n'
+          )
+
+          # Compress and split userdata-root.img into 4 GiB parts so GitHub artifact limits never trip.
+          if ud_img.is_file():
+              ud_out = Path(os.environ['RUNNER_TEMP']) / 'dist-userdata'
+              ud_out.mkdir(parents=True, exist_ok=True)
+              zst = ud_out / 'userdata-root.img.zst'
+              subprocess.run(['zstd', '-T0', '-10', '-f', str(ud_img), '-o', str(zst)], check=True)
+              if zst.is_file() and zst.stat().st_size > 0:
+                  # Free the raw multi-GB image before splitting so runner disk peak stays bounded.
+                  ud_img.unlink()
+              subprocess.run(['bash', '-c', f'cd "{ud_out}" && split -b 4000m -d "{zst.name}" userdata-root.img.zst.part-'], check=True)
+              zst.unlink()
+              shutil.copyfile(ud_json, ud_out / 'userdata-root.json') if ud_json.is_file() else None
+              files = sorted(p for p in ud_out.iterdir() if p.is_file() and p.name != 'SHA256SUMS.txt')
+              sums = []
+              for f in files:
+                  h = hashlib.sha256(f.read_bytes()).hexdigest()
+                  sums.append(f'{h}  {f.name}')
+              (ud_out / 'SHA256SUMS.txt').write_text('\n'.join(sums) + '\n')
+
+          # Copy text logs with secrets, URLs carrying tokens and chip id redacted (official macos.yml policy).
+          secret_values = [os.environ.get('UNIXNU_UNIQUE_CHIP_ID', ''), os.environ.get('LAB_PASSWORD', '')]
+          event_inputs = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
+          for key in ('firmware_url', 'data_seed_url'):
+              if event_inputs.get(key):
+                  secret_values.append(str(event_inputs[key]))
+          secret_values = [s for s in secret_values if len(s) >= 6]
+          logs_src = ctx.logs
+          count = 0
+          if logs_src.is_dir():
+              for p in sorted(logs_src.glob('*.log')):
+                  data = p.read_bytes()
+                  if b'\0' in data:
+                      continue
+                  text = data.decode('utf-8', 'replace')
+                  for s in secret_values:
+                      text = text.replace(s, '***')
+                  text = re.sub(r'https?://[^\s"\']*[?&](?:token|sig|signature|key|X-Amz-Signature)=[^\s"\']*', '***', text, flags=re.I)
+                  (logs_dir / p.name).write_text(text)
+                  count += 1
+          print(f'staged images: {copied}; text logs: {count}')
           PY
-          ls -lh "$RUNNER_TEMP/dist-images" || true
+        env:
+          LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
 
       - name: Upload images
         if: always() && steps.layout.outcome == 'success'
@@ -467,6 +802,15 @@ jobs:
           path: ${{ runner.temp }}/dist-images/*
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Upload compressed userdata parts
+        if: always() && inputs.build_userdata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iceland-12g-linux-userdata-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist-userdata/*
+          if-no-files-found: warn
+          retention-days: 5
 
       - name: Upload build logs
         if: always() && steps.layout.outcome == 'success'
