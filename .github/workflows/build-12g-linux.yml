@@ -221,6 +221,35 @@ jobs:
           print("patched", p)
           PY
 
+      - name: Use git apply for Ath12kWifi patches
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          base = Path(os.environ["SHENG_DIR"]) / "drivers/Ath12kWifi/tools"
+          replacements = [
+              ("apply-ath12k-patches.py",
+               'subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", str(patch)], cwd=tree, check=True)',
+               'subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch)], cwd=tree, check=True)'),
+              ("apply-os-patches.py",
+               'subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "--no-backup-if-mismatch", "-p1", "-i", str(patch)], cwd=out, check=True)',
+               'subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch)], cwd=out, check=True)'),
+              ("prepare-mac80211.py",
+               'subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "--no-backup-if-mismatch", "-p1", "-i", str(patch)],',
+               'subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch)],'),
+          ]
+          for name, old, new in replacements:
+              path = base / name
+              text = path.read_text()
+              if old in text:
+                  path.write_text(text.replace(old, new, 1))
+                  print("patched", name)
+              elif new in text:
+                  print("already patched", name)
+              else:
+                  raise SystemExit("marker not found: " + name)
+          PY
+
       - name: Prebuild Ath12k Wi-Fi kernel objects
         env:
           GITHUB_TOKEN: ${{ github.token }}
