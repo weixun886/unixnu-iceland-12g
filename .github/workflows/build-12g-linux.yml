@@ -132,6 +132,16 @@ jobs:
           git -C "$UEFI_DIR" apply "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
           echo "UEFI 12GB memory-map patch applied cleanly on $UEFI_REF"
 
+      - name: Switch to Lolip-Box SM8850 SoC feed
+        run: |
+          set -euo pipefail
+          rm -rf "$BOARD_DIR/soc-feed"
+          git init -q "$BOARD_DIR/soc-feed"
+          git -C "$BOARD_DIR/soc-feed" remote add origin https://github.com/Lolip-Box/UniXNU-sm8850-common.git
+          git -C "$BOARD_DIR/soc-feed" fetch -q --depth 1 origin 2c75997636bba2e9b148a25b1eea4444db559b37
+          git -C "$BOARD_DIR/soc-feed" checkout -q FETCH_HEAD
+          echo "SoC feed $(git -C "$BOARD_DIR/soc-feed" rev-parse --short HEAD)"
+
       - name: Install prebuilt Linux toolchain
         env:
           GH_TOKEN: ${{ github.token }}
@@ -281,6 +291,33 @@ jobs:
           [ "$count" -gt 0 ]
           echo "ICELAND_ATH12K_OBJS_DIR=$out" >> "$GITHUB_ENV"
           echo "Built $count Ath12k objects"
+
+      - name: Install macOS SDK for boot shims
+        run: |
+          set -euo pipefail
+          SDK_TAR="$RUNNER_TEMP/MacOSX26.1.sdk.tar.xz"
+          curl -fsSL --retry 5 --retry-all-errors -o "$SDK_TAR" \
+            https://github.com/joseluisq/macosx-sdks/releases/download/26.1/MacOSX26.1.sdk.tar.xz
+          echo "beee7212d265a6d2867d0236cc069314b38d5fb3486a6515734e76fa210c784c  $SDK_TAR" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/macos-sdk"
+          tar -xJf "$SDK_TAR" -C "$RUNNER_TEMP/macos-sdk"
+          test -f "$RUNNER_TEMP/macos-sdk/MacOSX26.1.sdk/usr/include/stdio.h"
+          test -f "$RUNNER_TEMP/macos-sdk/MacOSX26.1.sdk/usr/lib/libSystem.tbd"
+          {
+            echo "UNIXNU_SDKROOT=$RUNNER_TEMP/macos-sdk/MacOSX26.1.sdk"
+            echo "XNU_TOOLCHAIN_BIN=/opt/unixnu-linux/CommandLineTools/usr/bin /opt/unixnu-linux/XcodeDefault.xctoolchain/usr/bin"
+          } >> "$GITHUB_ENV"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("/opt/unixnu-linux/CommandLineTools/usr/bin/clang")
+          s = p.read_text()
+          line = 'export PATH="$(dirname "$0"):$PATH"'
+          if line not in s:
+              lines = s.splitlines(True)
+              lines.insert(1, line + "\n")
+              p.write_text("".join(lines))
+          print("clang wrapper PATH set")
+          PY
 
       - name: Write local build configuration
         run: |
