@@ -135,6 +135,11 @@ jobs:
           git -C "$UEFI_DIR" apply "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
           echo "UEFI 12GB memory-map patch applied cleanly on $UEFI_REF"
 
+      - name: Fetch QcomIris pinned Linux sources
+        run: |
+          set -euo pipefail
+          python3 "$SHENG_DIR/drivers/QcomIris/tools/fetch-sources.py"
+
       - name: Switch to Lolip-Box SM8850 SoC feed
         run: |
           set -euo pipefail
