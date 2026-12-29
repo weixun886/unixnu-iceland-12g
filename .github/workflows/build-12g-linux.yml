@@ -27,10 +27,6 @@ on:
         description: SHA-256 of the preserved data.dbr
         required: true
         default: "4fc7c54780da70e0d2b2ef90a3a0468a98dfd34df1b21413538217b2dc4a7f3a"
-      data_seed_url:
-        description: Optional public artifact ZIP that contains data.dbr at its root
-        required: false
-        default: "https://nightly.link/liuliujustin8-ly/UniXNU-iceland/actions/runs/52266471555/iceland-macos-27.zip"
       build_userdata:
         description: Also build SHNGROOT userdata-root.img (macOS root volumes; large artifact)
         required: true
@@ -180,7 +176,6 @@ jobs:
           FW_REPO: ${{ inputs.firmware_repo }}
           FW_TAG: ${{ inputs.firmware_release_tag }}
           SEED_SHA: ${{ inputs.data_seed_sha256 }}
-          SEED_URL: ${{ inputs.data_seed_url }}
           ALLOW_MISMATCH: ${{ inputs.allow_fw_mismatch }}
         run: |
           set -euo pipefail
@@ -188,16 +183,9 @@ jobs:
           gh release download "$FW_TAG" --repo "$FW_REPO" \
             --pattern 'opd2513-firmware.tar.gz' \
             --dir "$RUNNER_TEMP/fw-dl"
-          curl -fL --retry 5 --retry-all-errors "$SEED_URL" -o "$RUNNER_TEMP/seed-artifact.zip"
-          python3 - <<'PY'
-          import os, zipfile
-          from pathlib import Path
-          out = Path(os.environ['RUNNER_TEMP']) / 'iceland-seed'
-          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP']) / 'seed-artifact.zip') as archive:
-              if 'data.dbr' not in archive.namelist():
-                  raise SystemExit('seed artifact does not contain data.dbr at its root')
-              archive.extract('data.dbr', out)
-          PY
+          gh release download "$FW_TAG" --repo "$FW_REPO" \
+            --pattern 'data.dbr' \
+            --dir "$RUNNER_TEMP/iceland-seed"
           tar -xzf "$RUNNER_TEMP/fw-dl/opd2513-firmware.tar.gz" -C "$RUNNER_TEMP/fw-unpack"
           test -d "$RUNNER_TEMP/fw-unpack/inputs/gpu-fw"
           test -d "$RUNNER_TEMP/fw-unpack/inputs/touch-fw"
