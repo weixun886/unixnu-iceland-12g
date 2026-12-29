@@ -319,6 +319,28 @@ jobs:
           print("clang wrapper PATH set")
           PY
 
+      - name: Use ld64.lld for the boot-shim link
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ["CORE_DIR"]) / "scripts/build-boot-runtime.py"
+          s = p.read_text()
+          old = "    run('xcrun', '--sdk', 'macosx', 'clang', '-target', 'arm64e-apple-macos27.0', '-isysroot', sdk, '-O2', '-Wall', '-Werror',"
+          new = "    run('xcrun', '--sdk', 'macosx', 'clang', '-fuse-ld=lld', '-target', 'arm64e-apple-macos27.0', '-isysroot', sdk, '-O2', '-Wall', '-Werror',"
+          if old in s:
+              p.write_text(s.replace(old, new, 1))
+              print("patched build-boot-runtime.py")
+          elif new in s:
+              print("already patched build-boot-runtime.py")
+          else:
+              raise SystemExit("marker not found: build-boot-runtime.py")
+          PY
+          LLD="$(command -v ld64.lld || command -v ld64.lld-18 || true)"
+          test -n "$LLD"
+          ln -sf "$LLD" /opt/unixnu-linux/llvm/bin/ld64.lld
+          echo "boot-shim linker: $(readlink -f /opt/unixnu-linux/llvm/bin/ld64.lld)"
+
       - name: Write local build configuration
         run: |
           set -euo pipefail
