@@ -620,6 +620,41 @@ jobs:
           print('trimmed optional macOS runtime add-ons; kept absentd, boot shim, user template')
           PY
 
+      - name: Patch Apple-only __ptrauth option for Linux clang
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ['CORE_DIR']) / 'scripts/linux/prepare-xnu.py'
+          s = p.read_text()
+          marker = "    (FAKEROOT / 'usr/include').mkdir(parents=True, exist_ok=True)\n"
+          addition = """    # authnull-compat: XNU 12377's OS_PTRAUTH_SIGNED_PTR_AUTH_NULL passes Apple clang's
+    # optional fourth __ptrauth argument. The pinned Linux clang accepts only 1-3.
+    # Drop that option so the macOS 27 headers compile; non-null signing is unchanged.
+    for candidate in XNU.rglob('*'):
+        if candidate.suffix not in ('.h', '.c', '.cc', '.cpp', '.m', '.mm'):
+            continue
+        try:
+            text = candidate.read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+        if 'authenticates-null-values' not in text:
+            continue
+        updated = text.replace(', "authenticates-null-values"', '')
+        if updated != text:
+            candidate.write_text(updated)
+            info('patched ' + str(candidate.relative_to(XNU)) + ': dropped Apple-only __ptrauth option')
+"""
+          if 'authnull-compat' not in s:
+              if marker not in s:
+                  raise SystemExit('prepare-xnu.py marker not found')
+              s = s.replace(marker, addition + marker, 1)
+              p.write_text(s)
+          compile(s, str(p), 'exec')
+          print('prepare-xnu.py ptrauth compatibility patch ready')
+          PY
+
       - name: Write local build configuration
         run: |
           set -euo pipefail
