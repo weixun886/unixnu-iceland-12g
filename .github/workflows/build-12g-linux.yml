@@ -1,0 +1,312 @@
+name: Build OPD2513 12G+256G (Ubuntu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: UniXNU core commit
+        required: true
+        default: "484b8a6c688ff05271750ee98a81ebfb4a422453"
+      sheng_ref:
+        description: UniXNU-sheng commit
+        required: true
+        default: "1b09355ba2d2ddff138573d483cca2ad27b5903f"
+      uefi_ref:
+        description: uefi-iceland baseline commit (12GB patch is applied on top)
+        required: true
+        default: "76af4c5b70de883360a86f5a81f2214bd151ebad"
+      firmware_repo:
+        description: Private repo containing opd2513-firmware.tar.gz and data.dbr
+        required: true
+        default: "weixun886/opd2513-firmware-private"
+      firmware_release_tag:
+        description: Release tag in the private firmware repo
+        required: true
+        default: "firmware-v1"
+      data_seed_sha256:
+        description: SHA-256 of the preserved data.dbr
+        required: true
+        default: "4fc7c54780da70e0d2b2ef90a3a0468a98dfd34df1b21413538217b2dc4a7f3a"
+      data_seed_url:
+        description: Optional public artifact ZIP that contains data.dbr at its root
+        required: false
+        default: "https://nightly.link/liuliujustin8-ly/UniXNU-iceland/actions/runs/52266471555/iceland-macos-27.zip"
+      allow_fw_mismatch:
+        description: Allow the newer OPD2513 GPU firmware hashes
+        required: true
+        type: boolean
+        default: true
+      unique_chip_id:
+        description: Platform seed (u64 hex); overridden by UNIXNU_UNIQUE_CHIP_ID secret
+        required: true
+        default: "00000001"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iceland-12g-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      UNIXNU_TOOLCHAIN: /opt/unixnu-linux
+      UNIXNU_IPSW_JOBS: "16"
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || inputs.unique_chip_id }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out this board repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Arrange checkouts and inputs
+        id: layout
+        run: |
+          set -euo pipefail
+          export WORKSPACE_ROOT="$RUNNER_TEMP/iceland-ws"
+          export BOARD_DIR="$WORKSPACE_ROOT/checkouts/UniXNU-iceland-12g"
+          export CORE_DIR="$WORKSPACE_ROOT/checkouts/UniXNU"
+          export SHENG_DIR="$WORKSPACE_ROOT/checkouts/UniXNU-sheng"
+          export UEFI_DIR="$RUNNER_TEMP/iceland-uefi"
+          mkdir -p "$WORKSPACE_ROOT/checkouts" "$WORKSPACE_ROOT/inputs/gpu-fw" "$WORKSPACE_ROOT/inputs/touch-fw"
+          mv "$GITHUB_WORKSPACE" "$BOARD_DIR"
+          mkdir -p "$GITHUB_WORKSPACE"
+          {
+            echo "WORKSPACE_ROOT=$WORKSPACE_ROOT"
+            echo "BOARD_DIR=$BOARD_DIR"
+            echo "CORE_DIR=$CORE_DIR"
+            echo "SHENG_DIR=$SHENG_DIR"
+            echo "UEFI_DIR=$UEFI_DIR"
+            echo "UNIXNU_DEVICE=$BOARD_DIR"
+            echo "UNIXNU_UEFI=$UEFI_DIR"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Free runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /opt/microsoft \
+            /usr/local/share/chromium \
+            /opt/google/chrome \
+            /usr/local/share/powershell
+          sudo apt-get clean
+          df -h /
+
+      - name: Clone UniXNU, UniXNU-sheng and patch UEFI
+        env:
+          CORE_REF: ${{ inputs.core_ref }}
+          SHENG_REF: ${{ inputs.sheng_ref }}
+          UEFI_REF: ${{ inputs.uefi_ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone --no-tags https://github.com/UniXNU/UniXNU.git "$CORE_DIR"
+          git -C "$CORE_DIR" checkout --detach "$CORE_REF"
+          git -C "$CORE_DIR" submodule update --init --recursive -- drivers/DarwinBoot drivers/QcomGeniSpi
+
+          git clone --no-tags https://github.com/UniXNU/UniXNU-sheng.git "$SHENG_DIR"
+          git -C "$SHENG_DIR" checkout --detach "$SHENG_REF"
+          git -C "$SHENG_DIR" submodule update --init --recursive -- \
+            drivers/Ath12kWifi drivers/ShengHidInput drivers/QcaBluetooth drivers/QcomDwc3 drivers/QcomIris
+
+          git clone --no-tags https://github.com/UniXNU/uefi-iceland.git "$UEFI_DIR"
+          git -C "$UEFI_DIR" checkout --detach "$UEFI_REF"
+          git -C "$UEFI_DIR" apply --check "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
+          git -C "$UEFI_DIR" apply "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
+          echo "UEFI 12GB memory-map patch applied cleanly on $UEFI_REF"
+
+      - name: Install prebuilt Linux toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLCHAIN_REPOSITORY: ilylty/unixnu-toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd
+          git clone --depth 1 https://github.com/ilylty/unixnu-toolchain.git "$RUNNER_TEMP/unixnu-toolchain"
+          bash "$RUNNER_TEMP/unixnu-toolchain/scripts/fetch-toolchain.sh" /opt/unixnu-linux
+          sudo env UNIXNU_TOOLCHAIN=/opt/unixnu-linux /usr/bin/python3 "$CORE_DIR/scripts/linux/setup-toolchain.py" /opt/unixnu-linux
+          sudo chown -R "$(id -u):$(id -g)" /opt/unixnu-linux
+          bash "$RUNNER_TEMP/unixnu-toolchain/scripts/smoke-test.sh" /opt/unixnu-linux
+
+      - name: Fetch dependencies and IPSW
+        working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig iceland_macos_defconfig -D "$BOARD_DIR" --target DEBUG
+          ./unixnu fetch -D "$BOARD_DIR"
+          ./unixnu release --check --no-deps -D "$BOARD_DIR"
+          ./unixnu ipsw fetch -D "$BOARD_DIR" --target DEBUG
+          df -h /
+
+      - name: Download firmware archive and preserved Data seed
+        env:
+          GH_TOKEN: ${{ secrets.FIRMWARE_TOKEN }}
+          FW_REPO: ${{ inputs.firmware_repo }}
+          FW_TAG: ${{ inputs.firmware_release_tag }}
+          SEED_SHA: ${{ inputs.data_seed_sha256 }}
+          SEED_URL: ${{ inputs.data_seed_url }}
+          ALLOW_MISMATCH: ${{ inputs.allow_fw_mismatch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fw-dl" "$RUNNER_TEMP/fw-unpack" "$RUNNER_TEMP/iceland-seed"
+          gh release download "$FW_TAG" --repo "$FW_REPO" \
+            --pattern 'opd2513-firmware.tar.gz' \
+            --dir "$RUNNER_TEMP/fw-dl"
+          curl -fL --retry 5 --retry-all-errors "$SEED_URL" -o "$RUNNER_TEMP/seed-artifact.zip"
+          python3 - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          out = Path(os.environ['RUNNER_TEMP']) / 'iceland-seed'
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP']) / 'seed-artifact.zip') as archive:
+              if 'data.dbr' not in archive.namelist():
+                  raise SystemExit('seed artifact does not contain data.dbr at its root')
+              archive.extract('data.dbr', out)
+          PY
+          tar -xzf "$RUNNER_TEMP/fw-dl/opd2513-firmware.tar.gz" -C "$RUNNER_TEMP/fw-unpack"
+          test -d "$RUNNER_TEMP/fw-unpack/inputs/gpu-fw"
+          test -d "$RUNNER_TEMP/fw-unpack/inputs/touch-fw"
+          cp -r "$RUNNER_TEMP/fw-unpack/inputs/gpu-fw/." "$WORKSPACE_ROOT/inputs/gpu-fw/"
+          cp -r "$RUNNER_TEMP/fw-unpack/inputs/touch-fw/." "$WORKSPACE_ROOT/inputs/touch-fw/"
+          for f in gen80200_gmu.bin gen80200_sqe.fw gen80200_aqe.fw gen80200_zap.mbn; do
+            test -s "$WORKSPACE_ROOT/inputs/gpu-fw/$f"
+          done
+          test -s "$WORKSPACE_ROOT/inputs/touch-fw/FW_NT36536_HUAXING.img"
+          SEED_PATH="$RUNNER_TEMP/iceland-seed/data.dbr"
+          echo "$SEED_SHA  $SEED_PATH" | sha256sum -c -
+          {
+            echo "SEED_PATH=$SEED_PATH"
+            echo "ICELAND_GPU_FW_DIR=$WORKSPACE_ROOT/inputs/gpu-fw"
+            echo "ICELAND_TOUCH_FW_DIR=$WORKSPACE_ROOT/inputs/touch-fw"
+          } >> "$GITHUB_ENV"
+          if [ "$ALLOW_MISMATCH" = "true" ]; then
+            echo "ICELAND_ALLOW_FW_MISMATCH=1" >> "$GITHUB_ENV"
+          fi
+          sha256sum "$WORKSPACE_ROOT/inputs/gpu-fw/"* "$WORKSPACE_ROOT/inputs/touch-fw/"*
+
+      - name: Prebuild Ath12k Wi-Fi kernel objects
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$WORKSPACE_ROOT/ath12k-objs"
+          mkdir -p "$out"
+          PYTHONPATH="$CORE_DIR/scripts" UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.0 \
+            python3 "$SHENG_DIR/scripts/build-ath12k-wifi.py" "$SHENG_DIR/drivers/Ath12kWifi" "$out"
+          count=$(find "$out" -maxdepth 1 -name '*.o' | wc -l | tr -d ' ')
+          [ "$count" -gt 0 ]
+          echo "ICELAND_ATH12K_OBJS_DIR=$out" >> "$GITHUB_ENV"
+          echo "Built $count Ath12k objects"
+
+      - name: Write local build configuration
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          core = Path(os.environ['CORE_DIR'])
+          cfg = {
+              'device': os.environ['BOARD_DIR'],
+              'uefi': os.environ['UEFI_DIR'],
+              'data_ramdisk': os.environ['SEED_PATH'],
+              'target': 'DEBUG',
+          }
+          lines = ['[build]'] + [f'{key} = {json.dumps(value)}' for key, value in cfg.items()]
+          (core / 'unixnu.local.toml').write_text('\n'.join(lines) + '\n')
+          print('\n'.join(line for line in lines if 'data_ramdisk' not in line))
+          PY
+
+      - name: Build kernel, package, UEFI firmware, payload and boot image
+        id: release
+        working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig iceland_macos_defconfig -D "$BOARD_DIR" --target DEBUG
+          ./unixnu ipsw fetch -D "$BOARD_DIR" --target DEBUG
+          ./unixnu build kernel package firmware payload -D "$BOARD_DIR" --uefi "$UEFI_DIR" \
+            --data-ramdisk "$SEED_PATH" --unique-chip-id "$UNIXNU_UNIQUE_CHIP_ID" --target DEBUG
+          ./unixnu bootimg -D "$BOARD_DIR" --uefi "$UEFI_DIR" --target DEBUG
+          df -h /
+
+      - name: Stage build outputs
+        if: always() && steps.layout.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist-images"
+          python3 - <<'PY'
+          import os, shutil
+          from pathlib import Path
+          core = Path(os.environ['CORE_DIR'])
+          out = core / 'out'
+          dest = Path(os.environ['RUNNER_TEMP']) / 'dist-images'
+          names = ['boot.img', 'payload.img', 'kernel.macho', 'package.manifest.json', 'boot.json']
+          copied = []
+          for name in names:
+              matches = sorted(out.rglob(name))
+              if matches:
+                  shutil.copyfile(matches[0], dest / name)
+                  copied.append(name)
+          print('staged:', ', '.join(copied) if copied else '(nothing)')
+          for match in sorted(out.rglob('data.dbr')):
+              shutil.copyfile(match, dest / 'data.dbr')
+              break
+          PY
+          ls -lh "$RUNNER_TEMP/dist-images" || true
+
+      - name: Upload images
+        if: always() && steps.layout.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iceland-12g-linux-images-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist-images/*
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always() && steps.layout.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iceland-12g-linux-logs-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/**/logs/*.log
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/**/build/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Summary
+        if: always()
+        env:
+          RELEASE_OUTCOME: ${{ steps.release.outcome }}
+        run: |
+          {
+            echo "## OPD2513 12GB+256GB Ubuntu build"
+            echo
+            echo "| Item | Result |"
+            echo "| --- | --- |"
+            echo "| kernel + package + firmware + payload + boot.img | ${RELEASE_OUTCOME:-skipped} |"
+            echo "| Toolchain | prebuilt /opt/unixnu-linux (setup shims run) |"
+            echo "| Data seed | preserved 64 GiB seed UUID FB66E151-C6F8-4E75-8BAC-6767517C3AB8 |"
+            echo
+            echo "Plan-B geometry: unixnu LBA 39833595..61853690 (84.0 GiB), label \`unixnu\`."
+          } >> "$GITHUB_STEP_SUMMARY"
