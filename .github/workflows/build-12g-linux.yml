@@ -341,6 +341,48 @@ jobs:
           ln -sf "$LLD" /opt/unixnu-linux/llvm/bin/ld64.lld
           echo "boot-shim linker: $(readlink -f /opt/unixnu-linux/llvm/bin/ld64.lld)"
 
+      - name: Use lld for userland runtime links
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+
+          wrapper = Path("/opt/unixnu-linux/CommandLineTools/usr/bin/clang")
+          s = wrapper.read_text()
+          block = (
+              "link=1\n"
+              "for a in \"${args[@]}\"; do\n"
+              "    case \"$a\" in\n"
+              "        -c|-S|-E|-M|-MM|-fsyntax-only|-###|-mkernel|-fuse-ld=*|--ld-path=*) link=0 ;;\n"
+              "    esac\n"
+              "done\n"
+              "if [ \"$link\" = 1 ] && [ -n \"${SDKROOT:-}\" ]; then\n"
+              "    args=(\"-fuse-ld=lld\" \"${args[@]}\")\n"
+              "fi\n"
+          )
+          marker = 'exec "${real}"'
+          if 'for a in "${args[@]}"; do\n    case "$a" in' not in s:
+              if marker not in s:
+                  raise SystemExit("clang wrapper exec marker not found")
+              s = s.replace(marker, block + marker, 1)
+              wrapper.write_text(s)
+              print("patched clang wrapper for userland links")
+          else:
+              print("clang wrapper already has userland link logic")
+
+          runtime = Path(os.environ["CORE_DIR"]) / "scripts/build-boot-runtime.py"
+          t = runtime.read_text()
+          if "os.environ.setdefault('SDKROOT'" not in t:
+              marker = "import zlib\n"
+              line = "if os.environ.get('UNIXNU_SDKROOT'):\n    os.environ.setdefault('SDKROOT', os.environ['UNIXNU_SDKROOT'])\n"
+              if marker not in t:
+                  raise SystemExit("runtime import marker not found")
+              runtime.write_text(t.replace(marker, marker + line, 1))
+              print("patched runtime SDKROOT")
+          else:
+              print("runtime SDKROOT already patched")
+          PY
+
       - name: Write local build configuration
         run: |
           set -euo pipefail
