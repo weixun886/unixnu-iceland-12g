@@ -250,6 +250,24 @@ jobs:
                   raise SystemExit("marker not found: " + name)
           PY
 
+      - name: Use Linux llvm tools for Ath12k post-processing
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          script = Path(os.environ["SHENG_DIR"]) / "scripts/build-ath12k-wifi.py"
+          text = script.read_text()
+          old = "llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'"
+          if old in text:
+              new = "llvm_config = shutil.which('llvm-config')\nif llvm_config:\n    llvm = Path(subprocess.run([llvm_config, '--bindir'], check=True, capture_output=True, text=True).stdout.strip())\nelse:\n    llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'"
+              script.write_text(text.replace(old, new, 1))
+              print("patched build-ath12k-wifi.py")
+          elif "llvm_config = shutil.which('llvm-config')" in text:
+              print("already patched build-ath12k-wifi.py")
+          else:
+              raise SystemExit("marker not found: build-ath12k-wifi.py")
+          PY
+
       - name: Prebuild Ath12k Wi-Fi kernel objects
         env:
           GITHUB_TOKEN: ${{ github.token }}
