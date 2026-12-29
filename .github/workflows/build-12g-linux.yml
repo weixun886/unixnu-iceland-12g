@@ -383,6 +383,25 @@ jobs:
               print("runtime SDKROOT already patched")
           PY
 
+      - name: Use system clang 18 for runtime helpers
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ["CORE_DIR"]) / "scripts/build-boot-runtime.py"
+          s = p.read_text()
+          marker = "    os.environ.setdefault('SDKROOT', os.environ['UNIXNU_SDKROOT'])\n"
+          if marker not in s:
+              raise SystemExit("runtime SDKROOT marker not found")
+          if "os.environ['CROSS_CLANG'] = '/usr/bin/clang'" not in s:
+              extra = "    os.environ['CROSS_CLANG'] = '/usr/bin/clang'\n    os.environ['CROSS_EXTRA_FLAGS'] = ''\n"
+              s = s.replace(marker, marker + extra, 1)
+              p.write_text(s)
+              print("runtime helpers pinned to system clang 18")
+          else:
+              print("runtime helpers already pinned")
+          PY
+
       - name: Write local build configuration
         run: |
           set -euo pipefail
