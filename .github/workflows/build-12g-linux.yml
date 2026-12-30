@@ -32,6 +32,11 @@ on:
         required: true
         type: boolean
         default: true
+      compress_userdata:
+        description: Compress userdata-root.img with zstd (false uploads raw 4 GiB parts)
+        required: true
+        type: boolean
+        default: false
       allow_fw_mismatch:
         description: Allow the newer OPD2513 GPU firmware hashes
         required: true
@@ -953,7 +958,7 @@ jobs:
           ./unixnu build userdata -D "$BOARD_DIR" --target DEBUG
           df -h "$CORE_DIR"
 
-      - name: Stage downloadable images, manifests, logs and compressed userdata parts
+      - name: Stage downloadable images, manifests, logs and userdata parts
         if: always() && steps.layout.outcome == 'success'
         run: |
           set -euo pipefail
@@ -1009,6 +1014,8 @@ jobs:
               'NEVER run "fastboot flash userdata userdata-root.img" for the plan-B 84 GiB layout!\n'
               'userdata-root.img (SHNGROOT) belongs to the GPT partition labeled "unixnu",\n'
               'not Android userdata. Do NOT flash your active Android slot (confirm with fastboot getvar current-slot; tested unit active slot was _a).\n'
+              'The macOS-to-Android switch device now targets LUN4 boot_a (slot _a; legacy /dev/iceland_bootb name).\n'
+              'Only write a verified Android boot image for slot _a; keep boot_a/boot_b backups.\n'
               'Test boot from the active _a slot first:\n'
               '  1) fastboot boot boot.img\n'
               '  2) If the OnePlus Android 16 ABL replaces/drops the ramdisk and it bounces back to fastboot,\n'
@@ -1017,18 +1024,33 @@ jobs:
               'Confirm your model, slot and GPT with scripts/12g/collect-device-info.sh before any flash.\n'
           )
 
-          # Compress and split userdata-root.img into 4 GiB parts so GitHub artifact limits never trip.
+          # Split userdata-root.img into 4 GiB parts. zstd compression is optional (COMPRESS_USERDATA);
+          # the default is uncompressed raw parts so the image can be reassembled with cat/copy /b.
           if ud_img.is_file():
               ud_out = Path(os.environ['RUNNER_TEMP']) / 'dist-userdata'
               ud_out.mkdir(parents=True, exist_ok=True)
-              zst = ud_out / 'userdata-root.img.zst'
-              subprocess.run(['zstd', '-T0', '-10', '-f', str(ud_img), '-o', str(zst)], check=True)
-              if zst.is_file() and zst.stat().st_size > 0:
-                  # Free the raw multi-GB image before splitting so runner disk peak stays bounded.
-                  ud_img.unlink()
-              subprocess.run(['bash', '-c', f'cd "{ud_out}" && split -b 4000m -d "{zst.name}" userdata-root.img.zst.part-'], check=True)
-              zst.unlink()
+              compress = os.environ.get('COMPRESS_USERDATA', 'true').lower() == 'true'
+              if compress:
+                  zst = ud_out / 'userdata-root.img.zst'
+                  subprocess.run(['zstd', '-T0', '-10', '-f', str(ud_img), '-o', str(zst)], check=True)
+                  if zst.is_file() and zst.stat().st_size > 0:
+                      # Free the raw multi-GB image before splitting so runner disk peak stays bounded.
+                      ud_img.unlink()
+                  subprocess.run(['bash', '-c', f'cd "{ud_out}" && split -b 4000m -d "{zst.name}" userdata-root.img.zst.part-'], check=True)
+                  zst.unlink()
+              else:
+                  subprocess.run(['bash', '-c', f'cd "{ud_out}" && split -b 4000m -d "{ud_img}" userdata-root.img.part-'], check=True)
+                  if ud_img.exists():
+                      ud_img.unlink()
               shutil.copyfile(ud_json, ud_out / 'userdata-root.json') if ud_json.is_file() else None
+              note = ('userdata-root.img was uploaded as ' + ('zstd-compressed' if compress else 'uncompressed') + ' 4 GiB parts.\n')
+              if compress:
+                  note += 'Reassemble: cat userdata-root.img.zst.part-* > userdata-root.img.zst && zstd -d userdata-root.img.zst -o userdata-root.img\n'
+              else:
+                  note += 'Reassemble: cat userdata-root.img.part-* > userdata-root.img\n'
+              note += 'Verify the reassembled SHA256 against userdata-root.json image_sha256.\n'
+              note += 'Flash only to the GPT partition labeled unixnu, never Android userdata.\n'
+              (ud_out / 'README-USERDATA.txt').write_text(note)
               files = sorted(p for p in ud_out.iterdir() if p.is_file() and p.name != 'SHA256SUMS.txt')
               sums = []
               for f in files:
@@ -1060,6 +1082,7 @@ jobs:
           PY
         env:
           LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          COMPRESS_USERDATA: ${{ inputs.compress_userdata }}
 
       - name: Upload images
         if: always() && steps.layout.outcome == 'success'
@@ -1070,7 +1093,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload compressed userdata parts
+      - name: Upload userdata root image parts
         if: always() && inputs.build_userdata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
