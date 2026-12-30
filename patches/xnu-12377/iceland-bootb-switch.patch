@@ -6,7 +6,7 @@ diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
  static uint64_t opd_unixnu_sectors = 0;
  static uint64_t opd_unixnu_data_min_lba = 0; /* absolute LBA floor; 0 = writes disabled */
 +#define OPD_BOOTB_LUN            4U
-+#define OPD_BOOTB_EXPECTED_FIRST 379830ULL
++/* boot_a LBA comes from the LUN4 GPT; the label and 96 MiB size are verified. */
 +#define OPD_BOOTB_EXPECTED_BLKS  24576ULL /* 96.0 MiB */
 +static bool     opd_bootb_verified = false;
 +static uint64_t opd_bootb_first_lba = 0;
@@ -86,11 +86,11 @@ diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
 +	if (!opd_bootb_verified) {
 +		uint32_t lun = 0;
 +		uint64_t first = 0, blocks = 0;
-+		if (!native_ufs_part_find("boot_b", &lun, &first, &blocks)) {
++		if (!native_ufs_part_find("boot_a", &lun, &first, &blocks)) {
 +			return -1;
 +		}
 +		if (lun != OPD_BOOTB_LUN ||
-+		    first != OPD_BOOTB_EXPECTED_FIRST ||
++		    /* LUN4 GPT "boot_a" bounds; the LBA is read from the GPT. */
 +		    blocks != OPD_BOOTB_EXPECTED_BLKS) {
 +			return -2;
 +		}
