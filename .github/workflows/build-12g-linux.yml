@@ -36,7 +36,7 @@ on:
         description: Compress userdata-root.img with zstd (false uploads raw 4 GiB parts)
         required: true
         type: boolean
-        default: false
+        default: true
       allow_fw_mismatch:
         description: Allow the newer OPD2513 GPU firmware hashes
         required: true
