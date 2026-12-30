@@ -864,7 +864,7 @@ jobs:
           ls -lh "$RUNNER_TEMP/embedded-boot/"
 
       - name: Build userdata (SHNGROOT OS/SystemOS/App image)
-        if: ${{ inputs.build_userdata && steps.release.outcome == 'success' }}
+        if: ${{ always() && inputs.build_userdata && steps.release.outcome == 'success' }}
         id: userdata
         working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
         env:
