@@ -35,7 +35,7 @@
 2. **Plan-B 双系统 84 GiB `unixnu` 分区布局**
    - `board.toml [userdata]`：`first_lba = 39833595`，`last_lba = 61853690`（LBA 单位 4096 字节，容量 **84.0 GiB**），对应的 plan-B 设计是 Android `userdata` 缩到 `4444908..39833594`（135.0 GiB）。
    - `patches/xnu-12377/iceland-dynamic-unixnu-gpt.patch`：`OPD_UNIXNU_MIN_SECTORS` 从 140 GiB 降到 **32 GiB**，使 84 GiB 分区通过最小容量检查；内核运行时按 GPT 分区标签 **`unixnu`** 查找分区并校验 LBA 1 的 GPT 边界，不盲信编译期固定 LBA。
-   - `package/power/IcelandBootBSwitch.c`：删除硬编码总扇区数 `124444672`，改为先读 **LBA 1 主 GPT 头**解析 `backup LBA`，再按 `backup LBA` 动态读备份 GPT 分区表——256GB 和 512GB 盘都能正确定位，不再套 512GB 扇区数。
+   - `package/power/IcelandBootBSwitch.c`：删除硬编码总扇区数 `124444672`，改为先读 **LBA 1 主 GPT 头**解析 `backup LBA`，再按 `backup LBA` 动态读备份 GPT 分区表——256GB 和 512GB 盘都能正确定位，不再套 512GB 扇区数。12GB 分支把 macOS→Android 回切目标改为当前活跃槽 `_a` 的 LUN4 `boot_a` 分区；设备节点 `/dev/iceland_bootb` 名称保留兼容，open 时按 GPT 标签 `boot_a` 与 96 MiB 大小校验，LBA 从 GPT 动态读取。
    - `package/IcelandSourceStorage.cpp`：持久 Data overlay 预留改为 **64 GiB + 64 MiB guard**（`kDataOverlayReserve = 16777216 + 16384` 个 4K 扇区），`data_gib = 64`。
 3. **首启稳定性与构建兼容处理**
    - `[payload.runtime] gpu_addon = false`：首启里程碑使用 `NativeLegacyDisplay`（GOP 软件渲染）显示桌面，不带 `NativeMetal` 用户态 GPU 插件（内嵌最小 SoC feed 里没有完整 `Sm8850Platform` Metal kit）。Adreno 840 内核驱动脚本仍会构建。
@@ -208,7 +208,7 @@ fastboot boot boot-opd2513-embedded.img
 
 - 首启走的是软件渲染桌面（GOP/NativeLegacyDisplay），不带完整 GPU Metal 加速插件；目标是验证内核引导、UFS 根挂载、显示、触控/基本驱动跑起来。
 - 内核里持久 Data overlay 的 UFS GPT 检查函数 `native_ufs_store_gpt_check` 返回值只做诊断统计，不阻止启动；`PersistOverlay` 遇到空白存储或首次启动时默认不会擅自擦写格式化存储，具体落盘行为以首轮串口/日志屏/持久日志（仓库内有 UFS log / 心跳设计）实测为准。
-- 崩溃重启保护：板级固件 `defines` 里有 `OPD2513_UFS_AUTOREBOOT = "0"`，内核参数带 `opd2513-panic-reboot=1`（panic 后的看门狗/自动复位行为首测时注意观察，必要时用当前 `_b` 槽 Android 恢复）。`_b` 槽原厂 Android 未被覆盖时，长按电源强制重启一般即可回到 Android 快充/fastboot。
+- 崩溃重启保护：板级固件 `defines` 里有 `OPD2513_UFS_AUTOREBOOT = "0"`，内核参数带 `opd2513-panic-reboot=1`（panic 后的看门狗/自动复位行为首测时注意观察，必要时用当前 `_a` 槽 Android 恢复（macOS 回切目标）；`_b` 槽仍保留有效 Android 作为备用）。`_b` 槽原厂 Android 未被覆盖时，长按电源强制重启一般即可回到 Android 快充/fastboot。
 
 ---
 
