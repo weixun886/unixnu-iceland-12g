@@ -8,6 +8,8 @@
 
 ## 简体中文
 
+> **12+256 fork 说明：** 本分支把 macOS→Android 回切设备的目标改为 12GB 实机活跃 Android 槽 `_a` 的 LUN4 `boot_a`；下文为原始 16+512 基线（Slot B）。
+
 **一加平板 3 Pro（OnePlus Pad 3 Pro，`OPD2513` / `OP6547L1`）** 的纯源码 UniXNU Format 2 设备仓库，硬件平台为高通 **SM8850P（第五代骁龙 8 至尊版 / Snapdragon 8 Elite Gen 5）**、16 GB 内存（macOS 可用 `13.50 GiB`）、13.2 英寸 3392×2400 **120 / 144 Hz** 双 DSI 屏幕、UFS 4.1 与 Adreno 840 GPU，目标系统为 **macOS 27.3（`26C5035r`，`arm64e`）**。
 
 > **严格零二进制规范**：本仓库**仅包含源码、设备树、内核补丁、ABI 元数据 JSON、构建脚本与纯文本启动日志**。任何闭源固件（`.bin`/`.fw`/`.mbn`/`.tlv`/`.img`）、IPSW/DMG/AEA 镜像、kernelcache、Mach-O/ELF 二进制或编译产物均**不会**进入 Git 工作区或提交历史。
