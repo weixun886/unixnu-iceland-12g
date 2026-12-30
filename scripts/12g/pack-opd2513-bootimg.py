@@ -90,6 +90,7 @@ def main():
     dtb_raw = Path(dtb_path).read_bytes()
     nodes = ctx.board.get('bootimg', {}).get('dtb_node', [])
     fat = fat_path.read_bytes()
+    fd = fd_path.read_bytes()
 
     if len(fat) % 512 or len(fat) < 512 or len(fat) > 512 * 1024 * 1024:
         raise SystemExit(f'payload FAT size invalid (must be 512-aligned and <512 MiB): {len(fat)}')
@@ -128,7 +129,7 @@ def main():
                 cmd += [f'--{key}', str(image_cfg[key])]
         subprocess.run(cmd, check=True)
 
-        verify_embedded(out.read_bytes(), shim, fd.read_bytes(), fat_padded, dtb, pagesize, header_version, compression)
+        verify_embedded(out.read_bytes(), shim, fd, fat_padded, dtb, pagesize, header_version, compression)
 
     import hashlib
     digest = hashlib.sha256(out.read_bytes()).hexdigest()
@@ -145,7 +146,7 @@ def main():
         'image_size_field_before': orig_image_size,
         'image_size_field_after': new_image_size,
         'trailer_offset_from_payload': len(fd),
-        'fd_sha256': hashlib.sha256(fd.read_bytes()).hexdigest(),
+        'fd_sha256': hashlib.sha256(fd).hexdigest(),
         'payload_sha256': hashlib.sha256(fat).hexdigest(),
         'hardware_tested': False,
     }
