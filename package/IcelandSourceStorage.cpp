@@ -20,6 +20,10 @@
 #include <pexpert/pexpert.h>
 #include <sys/param.h>
 #include <string.h>
+#include <IOKit/IOCPU.h>
+#include <machine/machine_routines.h>
+#include <mach/boolean.h>
+#include <mach/mach_types.h>
 #include "IcelandUfsApi.h"
 
 #ifndef ICELAND_OS_VOLUME_UUID
@@ -612,3 +616,63 @@ bool NativeUfs::start(IOService *provider)
     registerService();
     return true;
 }
+
+/*
+ * Link-time fallbacks for optional weak imports of the 484b8a6 core components.
+ * ArmCpu, AppleKeyStoreState, RamBlock and the board's Adreno740 kit declare these
+ * as weak_import when the full sheng AMP/display stack is not part of the kernel.
+ * iceland's 12GB build does not apply the sheng XNU patch series; the components
+ * already contain the corresponding fallback checks, so provide the values and
+ * functions that make those checks take the same disabled/default path.  This also
+ * keeps ld64.lld from treating the weak imports as unresolved kernel symbols.
+ * When the sheng power/display packages are integrated later, replace these with
+ * their real implementations.
+ */
+struct NativeUfsStoreRun {
+    uint64_t rel;
+    uint32_t blocks;
+    void *dst;
+};
+
+extern "C" {
+
+/* Adreno740 (NativeAdrenoPublish) asks the sheng AMP scheduler to note a GPU client.
+ * This board has no AMP scheduler patch; the hook is only a scheduling hint. */
+void sheng_sched_note_gpu_client_thread(void) {}
+
+bool sheng_sched_has_active_gpu_render(void) { return false; }
+
+/* ArmCpu reads these weak hooks to decide whether a CPU idle state is safe. */
+volatile uint32_t native_external_display_active = 0;
+volatile uint32_t native_legacy_panel_off = 0;
+volatile uint32_t sheng_system_sleeping = 0;
+
+/* sheng_psci_idle.patch supplies these pointers together with its XNU call sites.
+ * The pointer variables are enough for ArmCpu's registration checks here. */
+boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
+                                            boolean_t (*migrate_local_timers)(void)) = nullptr;
+void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = nullptr;
+
+/* AppleKeyStoreState calls these weak helpers only if their addresses are non-null.
+ * -1 means "not configured"; the component then uses its macOS default behaviour. */
+int native_aks_per_user_not_found(void) { return -1; }
+int native_aks_soft_screen_lock(void) { return -1; }
+void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) {
+    (void)selector;
+    (void)scalar_in_count;
+    (void)scalar_in0;
+    (void)result;
+}
+
+/* RamBlock uses this optional vectored path only when the symbol is present.
+ * Fall back to the board's existing per-run store read, exactly as RamBlock does
+ * when the weak import is absent.  A non-zero result means success. */
+int native_ufs_store_readv(const struct NativeUfsStoreRun *runs, uint32_t count) {
+    if (!runs && count != 0) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) return 0;
+    }
+    return 1;
+}
+
+}  /* extern "C" */
