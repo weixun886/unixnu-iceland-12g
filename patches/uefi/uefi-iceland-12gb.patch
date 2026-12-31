@@ -24,7 +24,15 @@ index dfed9866..f38c26d1 100644
   *
   * Every DDR reserved region below is verified against the live OPD2513 FDT dump:
   *   evidence/phase0/live.dts & evidence/phase0/iomem.txt (2026-12-01).
-@@ -48,8 +48,9 @@ gMemoryDescriptor[] = {
+@@ -25,6 +25,7 @@ gMemoryDescriptor[] = {
+   {"PvmFw",              0x824A0000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"Low_Kernel_RAM",     0x82800000, 0x08200000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"PIL_Reserved",       0x8AA00000, 0x1BA00000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"Boot_Mailbox",       0xA70FF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"DeviceInfo",         0xA7F00000, 0x00008000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"DXE_Heap",           0xB00F0000, 0x131A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+   {"Hypervisor_Heap",    0xC3DD0000, 0x00A30000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+@@ -48,8 +49,9 @@ gMemoryDescriptor[] = {
    {"Display_Reserved",   0xFC800000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
    {"LLCC_LPI",           0xFF800000, 0x00800000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
  
