@@ -56,9 +56,9 @@ diff --git a/iokit/Kernel/IOWorkLoop.cpp b/iokit/Kernel/IOWorkLoop.cpp
 index 1d93f46..da9e221 100644
 --- a/iokit/Kernel/IOWorkLoop.cpp
 +++ b/iokit/Kernel/IOWorkLoop.cpp
-@@ -707,6 +707,14 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
- 	} else if (IOEventSource::kActive & inEventSource->flags) {
+@@ -712,6 +712,14 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
  		result = true;
+ #endif
  	} else if (controlG) {
 +#if !__has_builtin(__builtin_load_member_function_pointer) && __has_feature(ptrauth_calls)
 +		/* Without __builtin_load_member_function_pointer on arm64e ptrauth, OSMemberFunctionCast
@@ -71,7 +71,7 @@ index 1d93f46..da9e221 100644
  		void *  ptr1;
  		void *  ptr2;
  
-@@ -716,6 +724,7 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+@@ -721,6 +729,7 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
  		if (ptr1 == ptr2) {
  			result = false;
  		}
