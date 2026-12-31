@@ -34,7 +34,7 @@ enum : uint32_t {
     RingCacheFlush7 = 0x32,
     RingCacheInvalidate7 = 0x33,
     RingWaitForIdle = 0x26,
-    RingPrologueWords = 11,
+    RingPrologueWords = 9,
     RingResetContextState = 0x1f,
     RingResetAll = 0xf,
     RingLrzFlushInvalidate = 0x26,
@@ -43,7 +43,7 @@ enum : uint32_t {
     RingPerfctrSramInitStatus = 0x019f, /* A8XX RBBM_PERFCTR_SRAM_INIT_STATUS */
     RingWaitRegMem = 0x3c,
     RingWaitWriteEq = 3,
-    RingResetWords = 26,
+    RingResetWords = 28,
     RingSmmuTableUpdate = 0x53,
     RingTableWords = 7,
     RingMemWrite = 0x3d,
@@ -177,6 +177,15 @@ static size_t stamp(uint32_t *words,size_t at,uint64_t fence_iova,uint32_t seqno
     const uint32_t payload[3]={RingAlwaysOnCounter|(2u<<18)|(1u<<30),(uint32_t)to,(uint32_t)(to>>32)};
     return packet(words,at,RingRegToMem,payload,3);
 }
+static size_t preemptState(uint32_t *words,size_t at,uint64_t record,uint64_t fence)
+{
+    const uint32_t pseudo[12]={RingPseudoSmmuInfo,0,0,RingPseudoNonSecureSave,(uint32_t)record,(uint32_t)(record>>32),
+        RingPseudoNonPrivSave,0,0,RingPseudoCounter,0,0};
+    const uint64_t address=fence+RingPostambleOffset;
+    const uint32_t amble[3]={(uint32_t)address,(uint32_t)(address>>32),RingPostambleWords|(3u<<20)};
+    const size_t n=packet(words,at,RingSetPseudoReg,pseudo,12);
+    return n?packet(words,n,RingSetAmble,amble,3):0;
+}
 IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32_t *end,uint32_t number)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
@@ -209,20 +218,14 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
         if(n)n=packet(words,n,RingFenceOpcode,&invalidate,1);
         const uint32_t sram[6]={RingWaitWriteEq,RingPerfctrSramInitStatus,0,1,1,0};
         if(n)n=packet(words,n,RingWaitRegMem,sram,6);
+        const uint32_t flush=RingCacheFlush7;
+        if(n)n=packet(words,n,RingFenceOpcode,&flush,1);
     }
-    const uint32_t flush=RingCacheFlush7,invalidate7=RingCacheInvalidate7;
-    if(n)n=packet(words,n,RingFenceOpcode,&flush,1);
+    const uint32_t invalidate7=RingCacheInvalidate7;
     if(n)n=packet(words,n,RingFenceOpcode,&invalidate7,1);
     if(n)n=packet(words,n,RingWaitForIdle,nullptr,0);
     if(n && stamps_)n=stamp(words,n,fence_iova_,number,false);
-    if(n && preempt_) {
-        const uint32_t pseudo[12]={RingPseudoSmmuInfo,0,0,RingPseudoNonSecureSave,(uint32_t)record_iova_,(uint32_t)(record_iova_>>32),
-            RingPseudoNonPrivSave,0,0,RingPseudoCounter,0,0};
-        if(n)n=packet(words,n,RingSetPseudoReg,pseudo,12);
-        const uint64_t address=fence_iova_+RingPostambleOffset;
-        const uint32_t amble[3]={(uint32_t)address,(uint32_t)(address>>32),RingPostambleWords|(3u<<20)};
-        if(n)n=packet(words,n,RingSetAmble,amble,3);
-    }
+    if(n && preempt_)n=preemptState(words,n,record_iova_,fence_iova_);
     if(n)n=packet(words,n,RingThreadControl,&both,1);
     if(n)n=packet(words,n,RingSetMarker,&marker,1);
     if(n!=count)return poison();
@@ -397,6 +400,45 @@ IOReturn NativeAdrenoRing::nudgePreemptYield(uint32_t hw_wptr)
     restore_wptr_=false;
     return kIOReturnSuccess;
 }
+#ifndef ICELAND_LEGACY_ADRENO_RING
+/* NativeAdrenoSubmit holds the GPU awake across this call. Restore the idle
+ * ring's volatile state before a switch and wait until the CP consumes it. */
+IOReturn NativeAdrenoRing::restorePreemptState(uint64_t (*now_us)(void *),void *cookie,uint32_t timeout_us)
+{
+    if(!attached_ || poisoned_ || !preempt_ || !current_)return kIOReturnNotReady;
+    constexpr uint32_t count=5*2+RingPseudoWords+RingYieldWords;
+    uint32_t words[count]={};
+    const uint32_t both=RingThreadBoth,br=RingSyncThreads|RingThreadBr,start=0x101,end=0x100;
+    const uint32_t floor[4]={0,0,1,0};
+    size_t n=packet(words,0,RingThreadControl,&both,1);
+    if(n)n=packet(words,n,RingSetMarker,&start,1);
+    if(n)n=packet(words,n,RingThreadControl,&br,1);
+    if(n)n=preemptState(words,n,record_iova_,fence_iova_);
+    if(n)n=packet(words,n,RingThreadControl,&both,1);
+    if(n)n=packet(words,n,RingSetMarker,&end,1);
+    if(n)n=packet(words,n,RingContextSwitchYield,floor,4);
+    if(n!=count)return poison();
+
+    IOReturn status=submitUnfenced(words,count);
+    if(status)return status;
+    restore_wptr_=false;
+    const uint64_t began=now_us?now_us(cookie):0;
+    for(uint32_t polls=0;;++polls) {
+        uint32_t rptr=0;
+        status=readRptr(&rptr);
+        if(status)return status;
+        if(rptr==next_)return kIOReturnSuccess;
+        /* The memory shadow can lag a partial 32-byte block. Only the
+         * primary ring uses the live register as a second completion path. */
+        if(!secondary_) {
+            if(io_.read32(io_.cookie,RingRptr,&rptr) || rptr>=ring_bytes_/4)return poison();
+            if(rptr==next_) {rptr_shadow_=next_;return kIOReturnSuccess;}
+        }
+        if(polls>=timeout_us || (now_us && now_us(cookie)-began>=timeout_us))return kIOReturnTimeout;
+        IODelay(1);
+    }
+}
+#endif
 IOReturn NativeAdrenoRing::program()
 {
     const uint32_t control=control_?control_:(uint32_t)(ilog2(ring_bytes_/8)&0x3f)|(ilog2(RingBlockBytes/8)<<8);
