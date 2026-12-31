@@ -843,6 +843,21 @@ jobs:
           print('\n'.join(line for line in lines if 'data_ramdisk' not in line))
           PY
 
+      - name: Fix DarwinBoot fileset CPU subtype check
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path(os.environ['CORE_DIR']) / 'drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c'
+          s = p.read_text()
+          old = "(U32 (Data + Header + 8) != U32 (Data + 8))"
+          new = "(((U32 (Data + Header + 8) ^ U32 (Data + 8)) & 0x00ffffff) != 0)"
+          assert s.count(old) == 1, s.count(old)
+          p.write_text(s.replace(old, new, 1))
+          print('DarwinBoot fileset CPU subtype fix applied')
+          PY
+
       - name: Build kernel, package, UEFI firmware, payload and boot image
         id: release
         working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
