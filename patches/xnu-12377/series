@@ -14,3 +14,4 @@ iceland-dynamic-unixnu-gpt.patch
 iceland-bootb-switch.patch
 iceland-pm-lowpowermode.patch
 iceland-shutdown-watchdog.patch
+iceland-prelinked-corecrypto-start.patch
