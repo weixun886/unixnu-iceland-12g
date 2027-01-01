@@ -890,8 +890,8 @@ jobs:
           fi
           grep -q "armcpu_psci_idle_entries" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
           grep -q "armcpu_sleep_psci_control" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
-          curl -fsSL --retry 5 "https://raw.githubusercontent.com/UniXNU/GopFramebuffer/94af491449d34c9bfea33aedc6fbd6008250aa8c/NativeGOPresenter.cpp" -o "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"
-          curl -fsSL --retry 5 "https://raw.githubusercontent.com/UniXNU/GopFramebuffer/94af491449d34c9bfea33aedc6fbd6008250aa8c/NativeScanReturn.h" -o "$CORE_DIR/drivers/GopFramebuffer/NativeScanReturn.h"
+          cp "$BOARD_DIR/patches/gop-framebuffer-NativeGOPresenter.cpp" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"
+          cp "$BOARD_DIR/patches/gop-framebuffer-NativeScanReturn.h" "$CORE_DIR/drivers/GopFramebuffer/NativeScanReturn.h"
           if grep -q "native_legacy_gpu_bind" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"; then
             echo "ERROR: GopFramebuffer still references native_legacy_gpu_bind" >&2
             exit 1
