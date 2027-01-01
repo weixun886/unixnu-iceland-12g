@@ -150,6 +150,10 @@ def main():
         return p if p.exists() else (unixnu / rel)
 
     adreno_dir = locate('drivers/Adreno740')
+    mem_overlay = device / 'patches' / 'adreno740-NativeAdrenoMemory.h'
+    require(mem_overlay.is_file(), 'missing Adreno740 VM16K memory overlay ' + str(mem_overlay))
+    shutil.copyfile(mem_overlay, adreno_dir / 'NativeAdrenoMemory.h')
+    print('Applied Adreno740 VM16K NativeAdrenoMemory.h overlay')
     metal_dir = locate('drivers/AdrenoMetal')
     smmu_dir = locate('kits/ArmSmmu4K')
     fw_kit_dir = locate('kits/AdrenoFirmware')
