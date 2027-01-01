@@ -507,6 +507,8 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
 class IOService;
 extern "C" void native_legacy_gpu_bind(void *, IOService *) {}
 extern "C" void native_legacy_gpu_delivered(void *) {}
+extern "C" void iceland_gop_presenter_legacy_init(void) __asm__("__GLOBAL__sub_I_NativeGOPPresenter.cpp");
+void iceland_gop_presenter_legacy_init(void) {}
 ''')
     compile_cpp(support_src, out / 'LegacyDisplaySupport27.o')
 
