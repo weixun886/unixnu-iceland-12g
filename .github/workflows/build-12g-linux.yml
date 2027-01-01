@@ -140,6 +140,62 @@ jobs:
           git -C "$UEFI_DIR" apply "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
           echo "UEFI 12GB memory-map patch applied cleanly on $UEFI_REF"
 
+      - name: Apply Aruona 12GB ArmCpu/GopFramebuffer/Adreno740 compatibility overlays
+        run: |
+          set -euo pipefail
+          # Aruona 12GB core compatibility overlays (ArmCpu, GopFramebuffer, Adreno740 VM16K)
+          git -C "$CORE_DIR" submodule update --init --recursive -- drivers/ArmCpu drivers/GopFramebuffer drivers/Adreno740
+          if ! grep -q "armcpu_psci_idle_entries" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"; then
+            cat >> "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp" <<'EOF'
+          extern "C" {
+          volatile uint64_t armcpu_psci_idle_entries[8] = {};
+          volatile uint32_t armcpu_psci_idle_fails[8] = {};
+          volatile uint32_t armcpu_sleep_psci_entries = 0;
+          volatile uint32_t armcpu_sleep_psci_depth = 0;
+          static volatile uint32_t gIcelandPsciIdleHoldMask = 0;
+          void armcpu_psci_idle_hold (uint32_t bit, bool hold) {
+            if (hold) {
+              __atomic_fetch_or (&gIcelandPsciIdleHoldMask, bit, __ATOMIC_SEQ_CST);
+            } else {
+              __atomic_fetch_and (&gIcelandPsciIdleHoldMask, ~bit, __ATOMIC_SEQ_CST);
+            }
+          }
+          }
+          EOF
+          fi
+          grep -q "armcpu_psci_idle_entries" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
+          grep -q "armcpu_sleep_psci_control" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
+          cp "$BOARD_DIR/patches/gop-framebuffer-NativeGOPresenter.cpp" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"
+          cp "$BOARD_DIR/patches/gop-framebuffer-NativeScanReturn.h" "$CORE_DIR/drivers/GopFramebuffer/NativeScanReturn.h"
+          if grep -q "native_legacy_gpu_bind" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"; then
+            echo "ERROR: GopFramebuffer still references native_legacy_gpu_bind" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path(os.environ['CORE_DIR']) / 'drivers/Adreno740/NativeAdrenoMemory.h'
+          s = p.read_text(encoding='utf-8')
+          old = (
+              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
+              "        ((state.tcr>>14)&3)==(p==4096?0u:2u) && ((state.tcr>>30)&3)==(p==4096?2u:1u) &&\n"
+              "        (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000)) &&\n"
+              "        !(state.ttbr1&uint64_t(p-1)&~UINT64_C(1));"
+          )
+          new = (
+              "    const bool hw4k = ((state.tcr>>14)&3)==0u && ((state.tcr>>30)&3)==2u &&\n"
+              "        !(state.ttbr1&UINT64_C(0xffe));\n"
+              "    const bool hw16k = p==16384 && ((state.tcr>>14)&3)==2u && ((state.tcr>>30)&3)==1u &&\n"
+              "        !(state.ttbr1&UINT64_C(0x3ffe));\n"
+              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
+              "        (hw4k || hw16k) && (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000));"
+          )
+          assert old in s, 'NativeAdrenoCpuGeometryMatches anchor not found in NativeAdrenoMemory.h'
+          p.write_text(s.replace(old, new, 1), encoding='utf-8')
+          print('Patched Adreno740/NativeAdrenoMemory.h for VM16K (4K HW granule + 16K logical VM)')
+          PY
+          echo "Applied Aruona 12GB ArmCpu/GopFramebuffer/Adreno740 overlays"
+
       - name: Fetch QcomIris pinned Linux sources
         run: |
           set -euo pipefail
@@ -867,59 +923,6 @@ jobs:
           set -euo pipefail
           ./unixnu defconfig iceland_macos_defconfig -D "$BOARD_DIR" --target DEBUG
           ./unixnu ipsw fetch -D "$BOARD_DIR" --target DEBUG
-
-          # Aruona 12GB core compatibility overlays (ArmCpu, GopFramebuffer, Adreno740 VM16K)
-          git -C "$CORE_DIR" submodule update --init --recursive -- drivers/ArmCpu drivers/GopFramebuffer drivers/Adreno740
-          if ! grep -q "armcpu_psci_idle_entries" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"; then
-            cat >> "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp" <<'EOF'
-          extern "C" {
-          volatile uint64_t armcpu_psci_idle_entries[8] = {};
-          volatile uint32_t armcpu_psci_idle_fails[8] = {};
-          volatile uint32_t armcpu_sleep_psci_entries = 0;
-          volatile uint32_t armcpu_sleep_psci_depth = 0;
-          static volatile uint32_t gIcelandPsciIdleHoldMask = 0;
-          void armcpu_psci_idle_hold (uint32_t bit, bool hold) {
-            if (hold) {
-              __atomic_fetch_or (&gIcelandPsciIdleHoldMask, bit, __ATOMIC_SEQ_CST);
-            } else {
-              __atomic_fetch_and (&gIcelandPsciIdleHoldMask, ~bit, __ATOMIC_SEQ_CST);
-            }
-          }
-          }
-          EOF
-          fi
-          grep -q "armcpu_psci_idle_entries" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
-          grep -q "armcpu_sleep_psci_control" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
-          cp "$BOARD_DIR/patches/gop-framebuffer-NativeGOPresenter.cpp" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"
-          cp "$BOARD_DIR/patches/gop-framebuffer-NativeScanReturn.h" "$CORE_DIR/drivers/GopFramebuffer/NativeScanReturn.h"
-          if grep -q "native_legacy_gpu_bind" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"; then
-            echo "ERROR: GopFramebuffer still references native_legacy_gpu_bind" >&2
-            exit 1
-          fi
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          p = Path(os.environ['CORE_DIR']) / 'drivers/Adreno740/NativeAdrenoMemory.h'
-          s = p.read_text(encoding='utf-8')
-          old = (
-              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
-              "        ((state.tcr>>14)&3)==(p==4096?0u:2u) && ((state.tcr>>30)&3)==(p==4096?2u:1u) &&\n"
-              "        (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000)) &&\n"
-              "        !(state.ttbr1&uint64_t(p-1)&~UINT64_C(1));"
-          )
-          new = (
-              "    const bool hw4k = ((state.tcr>>14)&3)==0u && ((state.tcr>>30)&3)==2u &&\n"
-              "        !(state.ttbr1&UINT64_C(0xffe));\n"
-              "    const bool hw16k = p==16384 && ((state.tcr>>14)&3)==2u && ((state.tcr>>30)&3)==1u &&\n"
-              "        !(state.ttbr1&UINT64_C(0x3ffe));\n"
-              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
-              "        (hw4k || hw16k) && (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000));"
-          )
-          assert old in s, 'NativeAdrenoCpuGeometryMatches anchor not found in NativeAdrenoMemory.h'
-          p.write_text(s.replace(old, new, 1), encoding='utf-8')
-          print('Patched Adreno740/NativeAdrenoMemory.h for VM16K (4K HW granule + 16K logical VM)')
-          PY
-          echo "Applied Aruona 12GB ArmCpu/GopFramebuffer/Adreno740 overlays"
           ./unixnu build kernel package firmware payload -D "$BOARD_DIR" --uefi "$UEFI_DIR" \
             --data-ramdisk "$SEED_PATH" --unique-chip-id "$UNIXNU_UNIQUE_CHIP_ID" --target DEBUG
           ./unixnu bootimg -D "$BOARD_DIR" --uefi "$UEFI_DIR" --target DEBUG
