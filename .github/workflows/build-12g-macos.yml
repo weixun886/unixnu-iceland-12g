@@ -11,7 +11,7 @@ on:
       core_ref:
         description: UniXNU core commit (verified with the 185-patch series of this branch)
         required: true
-        default: "484b8a6c688ff05271750ee98a81ebfb4a422453"
+        default: "45d3308c932cc32ee3b604900ed4e347a4ba59d1"
         type: string
       sheng_ref:
         description: UniXNU-sheng commit supplying Ath12kWifi / ShengHidInput / QcaBluetooth / QcomDwc3 / QcomIris
@@ -31,7 +31,7 @@ on:
       firmware_repo:
         description: owner/name of repo holding the firmware Release (empty = this repo; can point to a PRIVATE repo for free public-repo Actions)
         required: false
-        default: ""
+        default: "weixun886/opd2513-firmware-private"
         type: string
       firmware_url:
         description: Direct HTTPS URL of opd2513-firmware.tar.gz (overrides firmware_release_tag; masked in logs)
@@ -52,7 +52,7 @@ on:
         description: Accept different gen80200 GPU firmware SHA-256 values (sets ICELAND_ALLOW_FW_MISMATCH=1; pins are from OPD2513_11.C.18)
         required: true
         type: boolean
-        default: false
+        default: true
       build_userdata:
         description: Also build SHNGROOT userdata-root.img (large download; uploaded zstd-compressed in 4 GiB parts)
         required: true
@@ -197,6 +197,77 @@ jobs:
           git -C "$UEFI_DIR" apply --check "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
           git -C "$UEFI_DIR" apply "$BOARD_DIR/patches/uefi/uefi-iceland-12gb.patch"
           echo "UEFI 12GB memory-map patch applied cleanly on $UEFI_REF"
+
+      - name: Apply Aruona 12GB ArmCpu/GopFramebuffer/Adreno740 compatibility overlays
+        run: |
+          set -euo pipefail
+          # Aruona 12GB core compatibility overlays (ArmCpu, GopFramebuffer, Adreno740 VM16K)
+          git -C "$CORE_DIR" submodule update --init --recursive -- drivers/ArmCpu drivers/GopFramebuffer drivers/Adreno740
+          if ! grep -q "armcpu_psci_idle_entries" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"; then
+            cat >> "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp" <<'EOF'
+          extern "C" {
+          volatile uint64_t armcpu_psci_idle_entries[8] = {};
+          volatile uint32_t armcpu_psci_idle_fails[8] = {};
+          volatile uint32_t armcpu_sleep_psci_entries = 0;
+          volatile uint32_t armcpu_sleep_psci_depth = 0;
+          static volatile uint32_t gIcelandPsciIdleHoldMask = 0;
+          void armcpu_psci_idle_hold (uint32_t bit, bool hold) {
+            if (hold) {
+              __atomic_fetch_or (&gIcelandPsciIdleHoldMask, bit, __ATOMIC_SEQ_CST);
+            } else {
+              __atomic_fetch_and (&gIcelandPsciIdleHoldMask, ~bit, __ATOMIC_SEQ_CST);
+            }
+          }
+          }
+          EOF
+          fi
+          grep -q "armcpu_psci_idle_entries" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
+          grep -q "armcpu_sleep_psci_control" "$CORE_DIR/drivers/ArmCpu/ArmCpu.cpp"
+          cp "$BOARD_DIR/patches/gop-framebuffer-NativeGOPresenter.cpp" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"
+          cp "$BOARD_DIR/patches/gop-framebuffer-NativeScanReturn.h" "$CORE_DIR/drivers/GopFramebuffer/NativeScanReturn.h"
+          if grep -q "native_legacy_gpu_bind" "$CORE_DIR/drivers/GopFramebuffer/NativeGOPresenter.cpp"; then
+            echo "ERROR: GopFramebuffer still references native_legacy_gpu_bind" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path(os.environ['CORE_DIR']) / 'drivers/Adreno740/NativeAdrenoMemory.h'
+          s = p.read_text(encoding='utf-8')
+          old = (
+              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
+              "        ((state.tcr>>14)&3)==(p==4096?0u:2u) && ((state.tcr>>30)&3)==(p==4096?2u:1u) &&\n"
+              "        (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000)) &&\n"
+              "        !(state.ttbr1&uint64_t(p-1)&~UINT64_C(1));"
+          )
+          new = (
+              "    const bool hw4k = ((state.tcr>>14)&3)==0u && ((state.tcr>>30)&3)==2u &&\n"
+              "        !(state.ttbr1&UINT64_C(0xffe));\n"
+              "    const bool hw16k = p==16384 && ((state.tcr>>14)&3)==2u && ((state.tcr>>30)&3)==1u &&\n"
+              "        !(state.ttbr1&UINT64_C(0x3ffe));\n"
+              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
+              "        (hw4k || hw16k) && (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000));"
+          )
+          assert old in s, 'NativeAdrenoCpuGeometryMatches anchor not found in NativeAdrenoMemory.h'
+          p.write_text(s.replace(old, new, 1), encoding='utf-8')
+          print('Patched Adreno740/NativeAdrenoMemory.h for VM16K (4K HW granule + 16K logical VM)')
+          PY
+          echo "Applied Aruona 12GB ArmCpu/GopFramebuffer/Adreno740 overlays"
+
+      - name: Fetch QcomIris pinned Linux sources
+        run: |
+          set -euo pipefail
+          python3 "$SHENG_DIR/drivers/QcomIris/tools/fetch-sources.py"
+
+      - name: Switch to Lolip-Box SM8850 SoC feed
+        run: |
+          set -euo pipefail
+          rm -rf "$BOARD_DIR/soc-feed"
+          git init -q "$BOARD_DIR/soc-feed"
+          git -C "$BOARD_DIR/soc-feed" remote add origin https://github.com/Lolip-Box/UniXNU-sm8850-common.git
+          git -C "$BOARD_DIR/soc-feed" fetch -q --depth 1 origin 2c75997636bba2e9b148a25b1eea4444db559b37
+          git -C "$BOARD_DIR/soc-feed" checkout -q FETCH_HEAD
+          echo "SoC feed $(git -C "$BOARD_DIR/soc-feed" rev-parse --short HEAD)"
 
       - name: Fetch dependencies and verify patch series
         working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
