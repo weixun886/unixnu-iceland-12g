@@ -363,6 +363,14 @@ public:
 
     # 2. Compile NativeLegacyDisplay.cpp and verify all vtable slots + arm64e PAC diversities
     gop_dir = tree / 'drivers/GopFramebuffer'
+    gop_overlay = device / 'patches' / 'gop-framebuffer-NativeGOPresenter.cpp'
+    scan_overlay = device / 'patches' / 'gop-framebuffer-NativeScanReturn.h'
+    require(gop_overlay.is_file(), 'missing GopFramebuffer presenter overlay ' + str(gop_overlay))
+    require(scan_overlay.is_file(), 'missing GopFramebuffer scan overlay ' + str(scan_overlay))
+    require('native_legacy_gpu_bind' not in gop_overlay.read_text(), 'GopFramebuffer overlay still references native_legacy_gpu_bind')
+    shutil.copyfile(gop_overlay, gop_dir / 'NativeGOPresenter.cpp')
+    shutil.copyfile(scan_overlay, gop_dir / 'NativeScanReturn.h')
+    print('Applied GopFramebuffer 94af4914 compatibility overlay')
     dp_dir = pkg / 'dp'
     disp_orig = dp_dir / 'NativeLegacyDisplay.cpp'
     disp_src = out / 'NativeLegacyDisplay.cpp'
