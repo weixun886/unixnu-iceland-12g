@@ -83,7 +83,7 @@ defaults:
 jobs:
   build:
     # macos-26 is the arm64 Apple-silicon runner line used by upstream UniXNU/.github/workflows/macos.yml.
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     # Note: runner.* context is NOT available in job-level env; exported via $GITHUB_ENV in step "layout".
     env:
@@ -160,6 +160,11 @@ jobs:
           fi
           if [ -d "$(brew --prefix rustup)/bin" ]; then
             echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+          if [ "$(uname -m)" = "x86_64" ]; then
+            # Our device/driver scripts use /opt/homebrew paths; map LLVM on Intel runners.
+            sudo mkdir -p /opt/homebrew/opt
+            sudo ln -sfn "$(brew --prefix llvm)" /opt/homebrew/opt/llvm
           fi
 
       - name: Report toolchain
