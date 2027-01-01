@@ -95,7 +95,13 @@ def globalize_macho_symbol(obj_path: Path, sym_name: str):
 
 def make_late(objcopy: str, src_o: Path, late_o: Path, src_filename: str):
     run([objcopy, '--remove-section=__DATA,__mod_init_func', str(src_o), str(late_o)])
-    globalize_macho_symbol(late_o, f'__GLOBAL__sub_I_{src_filename}')
+    try:
+        globalize_macho_symbol(late_o, f'__GLOBAL__sub_I_{src_filename}')
+    except SystemExit as exc:
+        if 'not found' not in str(exc):
+            raise
+        # The 94af4914 GopFramebuffer presenter has no global initializer.
+        print(f'note: no __GLOBAL__sub_I initializer in {src_filename}; leaving late object unchanged')
 
 
 def discriminator(name: str) -> int:
