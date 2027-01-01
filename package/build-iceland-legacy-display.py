@@ -433,7 +433,7 @@ public:
     # 3. Compile NativeGOPPresenter.cpp
     gop_obj = out / 'NativeGOPPresenter.o'
     gop_late = out / 'NativeGOPPresenter.late.o'
-    compile_cpp(gop_dir / 'NativeGOPPresenter.cpp', gop_obj, ('-I', str(gop_dir)))
+    compile_cpp(gop_overlay, gop_obj, ('-I', str(gop_dir)))
     make_late(objcopy, gop_obj, gop_late, 'NativeGOPPresenter.cpp')
 
     # 4. Compile IcelandLegacyDisplayProbe.cpp, IcelandDpuDirect.cpp & LegacyDisplaySupport27.cpp
@@ -494,6 +494,13 @@ extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,u
  * Remove each iceland_*_probe stub as its real driver archive is added. */
 extern "C" uint32_t native_ufs_dpu_map(unsigned,const uint64_t *,unsigned) {return 0;}
 extern "C" volatile uint32_t native_ufs_dpu_state = 0;
+/* Compatibility hooks referenced by the newer GopFramebuffer presenter. The
+ * legacy display path does not require GPU bind/delivery events, so these are
+ * intentionally no-ops; they also let the build link against the 9c23b508
+ * presenter if it is selected by the source tree. */
+class IOService;
+extern "C" void native_legacy_gpu_bind(void *, IOService *) {}
+extern "C" void native_legacy_gpu_delivered(void *) {}
 ''')
     compile_cpp(support_src, out / 'LegacyDisplaySupport27.o')
 
