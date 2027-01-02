@@ -31,7 +31,7 @@ on:
         description: Also build SHNGROOT userdata-root.img (macOS root volumes; large artifact)
         required: true
         type: boolean
-        default: true
+        default: false
       compress_userdata:
         description: Compress userdata-root.img with zstd (false uploads raw 4 GiB parts)
         required: true
@@ -796,6 +796,37 @@ jobs:
           else:
               print('prepare-xnu already has the IIG PAC fix')
           compile(t, str(np), 'exec')
+          PY
+
+      - name: Emit AAPL,phandle and address/size cells in generated ADT
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ['CORE_DIR']) / 'scripts/unixnu/devicetree.py'
+          t = p.read_text()
+          old_u32 = "U32 = {'phandle', 'linux,phandle',"
+          new_u32 = "U32 = {'phandle', 'linux,phandle', '#address-cells', '#size-cells',"
+          if old_u32 in t:
+              t = t.replace(old_u32, new_u32, 1)
+          elif new_u32 not in t:
+              raise SystemExit('U32 marker not found in devicetree.py')
+          anchor = "        elif key in U32:\n            properties.append((key, struct.pack('<I', entry.scalar(key))))\n"
+          replacement = (
+              "        elif key in U32:\n"
+              "            properties.append((key, struct.pack('<I', entry.scalar(key))))\n"
+              "            if key == 'phandle':\n"
+              "                properties.append(('AAPL,phandle', struct.pack('<I', entry.scalar(key))))\n"
+          )
+          if "'AAPL,phandle'" not in t:
+              if anchor not in t:
+                  raise SystemExit('U32 handler anchor not found in devicetree.py')
+              t = t.replace(anchor, replacement, 1)
+          p.write_text(t)
+          assert "'AAPL,phandle'" in t and "'#address-cells'" in t and "'#size-cells'" in t
+          compile(t, str(p), 'exec')
+          print('patched devicetree.py: ADT now emits AAPL,phandle, #address-cells and #size-cells')
           PY
 
       - name: Capture full compiler failure output
