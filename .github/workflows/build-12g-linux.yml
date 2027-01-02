@@ -1,4 +1,4 @@
-name: Build OPD2513 12G+256G (Ubuntu)
+﻿name: Build OPD2513 12G+256G (Ubuntu)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
       core_ref:
         description: UniXNU core commit
         required: true
-        default: "484b8a6c688ff05271750ee98a81ebfb4a422453"
+        default: "45d3308c932cc32ee3b604900ed4e347a4ba59d1"
       sheng_ref:
         description: UniXNU-sheng commit
         required: true
