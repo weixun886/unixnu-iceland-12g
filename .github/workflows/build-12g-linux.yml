@@ -948,6 +948,108 @@ jobs:
           print('adreno SDK fallback ready')
           PY
 
+      - name: Build NativeSoftMetal userland Metal plugin
+        run: |
+          set -euo pipefail
+          SDK="${ICELAND_MACOS_SDK:?macOS SDK not set}"
+          P="$BOARD_DIR/package/NativeSoftMetal"
+          O="$RUNNER_TEMP/soft-metal"
+          B="$O/NativeSoftMetal.bundle/Contents"
+          rm -rf "$O"
+          mkdir -p "$B/MacOS"
+          CXX="$(command -v clang++-18 || command -v clang++ || true)"
+          test -n "$CXX"
+          LD64="$(command -v ld64.lld || command -v ld64.lld-18 || true)"
+          if [ -z "$LD64" ]; then
+            for c in ld64.lld-18 ld64.lld-17 ld64.lld-16; do
+              if command -v "$c" >/dev/null 2>&1; then LD64="$(command -v "$c")"; break; fi
+            done
+          fi
+          if [ -z "$LD64" ] && [ -x /opt/unixnu-linux/llvm/bin/ld64.lld ]; then LD64=/opt/unixnu-linux/llvm/bin/ld64.lld; fi
+          test -n "$LD64"
+          echo "NativeSoftMetal compiler=$CXX linker=$LD64 SDK=$SDK"
+          "$CXX" -target arm64e-apple-macos14.0 -isysroot "$SDK" -fobjc-arc -O2 -std=c++17 \
+            -Wall -Wextra -Wno-unused-parameter -c -x objective-c++ \
+            "$P/NativeSoftMetalPlugin.mm" -o "$O/NativeSoftMetalPlugin.o"
+          set +e
+          "$LD64" -arch arm64e -platform_version macos 14.0 27.0 -bundle -dead_strip \
+            -undefined dynamic_lookup -adhoc_codesign -o "$B/MacOS/NativeSoftMetal" \
+            "$O/NativeSoftMetalPlugin.o" -syslibroot "$SDK" -F "$P/frameworks" \
+            -F "$SDK/System/Library/Frameworks" -framework Foundation -framework Metal \
+            -framework IOKit -framework CoreFoundation -framework IOGPU -lobjc -lc++ -lSystem
+          rc=$?
+          if [ "$rc" -ne 0 ] || [ ! -s "$B/MacOS/NativeSoftMetal" ]; then
+            echo "NativeSoftMetal framework link failed rc=$rc; retrying with dynamic lookup"
+            "$LD64" -arch arm64e -platform_version macos 14.0 27.0 -bundle -dead_strip \
+              -undefined dynamic_lookup -adhoc_codesign -o "$B/MacOS/NativeSoftMetal" \
+              "$O/NativeSoftMetalPlugin.o"
+            rc=$?
+          fi
+          set -e
+          test "$rc" -eq 0
+          test -s "$B/MacOS/NativeSoftMetal"
+          chmod 0755 "$B/MacOS/NativeSoftMetal"
+          python3 - "$B/Info.plist" <<'PY'
+          import plistlib, sys
+          open(sys.argv[1], 'wb').write(plistlib.dumps(dict(
+              CFBundleIdentifier='com.unixnu.NativeSoftMetal', CFBundleExecutable='NativeSoftMetal', CFBundlePackageType='BNDL',
+              CFBundleName='NativeSoftMetal', CFBundleVersion='1', CFBundleShortVersionString='1', NSPrincipalClass='NativeSoftMetalDevice',
+              CFBundleSupportedPlatforms=['MacOSX'], LSMinimumSystemVersion='14.0'), fmt=plistlib.FMT_XML))
+          PY
+          python3 - "$B/MacOS/NativeSoftMetal" <<'PY'
+          import struct, sys
+          d = open(sys.argv[1], 'rb').read()
+          assert d[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'), d[:4].hex()
+          print('NativeSoftMetal binary bytes', len(d))
+          count = struct.unpack_from('<I', d, 16)[0]
+          at = 32
+          seen = False
+          for _ in range(count):
+              cmd, size = struct.unpack_from('<II', d, at)
+              if cmd == 0x1d:
+                  seen = True
+                  break
+              at += size
+          assert seen, 'missing code signature'
+          print('NativeSoftMetal code signature present')
+          PY
+          echo "ICELAND_SOFTMETAL_BUNDLE=$O/NativeSoftMetal.bundle" >> "$GITHUB_ENV"
+          echo "NativeSoftMetal bundle: $O/NativeSoftMetal.bundle"
+
+      - name: Stage NativeSoftMetal in the boot runtime addon
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path(os.environ['CORE_DIR']) / 'scripts/build-boot-runtime.py'
+          s = p.read_text()
+          if 'ICELAND_SOFTMETAL_BUNDLE' not in s:
+              marker = "        if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appsync_report is not None\n"
+              block = (
+                  "        softmetal = os.environ.get('ICELAND_SOFTMETAL_BUNDLE')\n"
+                  "        if softmetal:\n"
+                  "            if addon is None:\n"
+                  "                raise SystemExit('ICELAND_SOFTMETAL_BUNDLE is set but no runtime addon was built')\n"
+                  "            candidate = work / 'softmetal-addon.bin'\n"
+                  "            script('addon-add-dir.py', addon, candidate,\n"
+                  "                   'GPUBundles/NativeSoftMetal.bundle', Path(softmetal))\n"
+                  "            addon = candidate\n"
+                  "            print('added NativeSoftMetal.bundle to runtime addon')\n"
+              )
+              if s.count(marker) != 1:
+                  raise SystemExit('NativeSoftMetal marker count ' + str(s.count(marker)))
+              s = s.replace(marker, block + marker, 1)
+              end = "or request.get('fingerprint')):"
+              if s.count(end) != 1:
+                  raise SystemExit('NativeSoftMetal trust marker count ' + str(s.count(end)))
+              s = s.replace(end, "or request.get('fingerprint') or os.environ.get('ICELAND_SOFTMETAL_BUNDLE')):", 1)
+              p.write_text(s)
+              print('patched build-boot-runtime.py for NativeSoftMetal')
+          else:
+              print('build-boot-runtime.py already carries NativeSoftMetal')
+          PY
+
       - name: Write local build configuration
         run: |
           set -euo pipefail
