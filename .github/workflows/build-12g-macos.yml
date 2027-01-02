@@ -83,7 +83,7 @@ defaults:
 jobs:
   build:
     # macos-26 is the arm64 Apple-silicon runner line used by upstream UniXNU/.github/workflows/macos.yml.
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 360
     # Note: runner.* context is NOT available in job-level env; exported via $GITHUB_ENV in step "layout".
     env:
