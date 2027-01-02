@@ -1034,7 +1034,8 @@ jobs:
                   "            candidate = work / 'softmetal-addon.bin'\n"
                   "            script('addon-add-dir.py', addon, candidate,\n"
                   "                   'GPUBundles/NativeSoftMetal.bundle', Path(softmetal))\n"
-                  "            addon = candidate\n"
+                  "            addon = out / 'softmetal-addon.bin'\n"
+                  "            candidate.replace(addon)\n"
                   "            print('added NativeSoftMetal.bundle to runtime addon')\n"
               )
               if s.count(marker) != 1:
