@@ -167,6 +167,7 @@ kernel_args = [
   "ca-free-wakeup=1",
   "ci-mps=0",
   "vc-text=1",
+  "stderr-log=1",
 ]
 
 [payload.adt]
