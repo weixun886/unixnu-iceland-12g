@@ -762,6 +762,42 @@ jobs:
           print('linux kernel and libcc targets aligned with the macOS profile')
           PY
 
+      - name: Enable arm64e function-pointer type discrimination and port YouNiXNU IIG PAC fix
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import base64, os
+          core = Path(os.environ['CORE_DIR'])
+          kp = core / 'scripts/unixnu/kernel.py'
+          s = kp.read_text()
+          old = "'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',"
+          new = "'CROSS_EXTRA_FLAGS': '-fptrauth-function-pointer-type-discrimination -mllvm -disable-atexit-based-global-dtor-lowering',"
+          if old in s:
+              s = s.replace(old, new, 1)
+              kp.write_text(s)
+              print('enabled arm64e function-pointer type discrimination for the Linux kernel')
+          elif new in s:
+              print('kernel already has function-pointer type discrimination')
+          else:
+              raise SystemExit('CROSS_EXTRA_FLAGS marker not found in kernel.py')
+          compile(s, str(kp), 'exec')
+
+          np = core / 'scripts/linux/prepare-xnu.py'
+          t = np.read_text()
+          marker = "    (FAKEROOT / 'usr/include').mkdir(parents=True, exist_ok=True)\n"
+          addition = base64.b64decode("ICAgICMgVXBzdHJlYW0gY2xhbmcgbGFja3MgX19idWlsdGluX2xvYWRfbWVtYmVyX2Z1bmN0aW9uX3BvaW50ZXIsIHNvIGlpZydzIGZhbGxiYWNrCiAgICAjIHVuaW9uIGNhc3QgbGVha3MgdGhlIG1lbWJlci1mdW5jdGlvbiBQQUMgZGlzY3JpbWluYXRvciBpbnN0ZWFkIG9mIGNmbnR5J3Mgb24gYXJtNjRlLgogICAgaWlnX29sZCA9ICcjZGVmaW5lIFNpbXBsZU1lbWJlckZ1bmN0aW9uQ2FzdChjZm50eSwgc2VsZiwgZnVuYykgKHsgdW5pb24geyB0eXBlb2YoZnVuYykgbWVtZnVuOyBjZm50eSBjZnVuOyB9IHBhaXI7IHBhaXIubWVtZnVuID0gZnVuYzsgcGFpci5jZnVuOyB9KScKICAgIGlpZ19uZXcgPSAoCiAgICAgICAgJyNpZiBfX2hhc19mZWF0dXJlKHB0cmF1dGhfY2FsbHMpXG4nCiAgICAgICAgJyNpbmNsdWRlIDxwdHJhdXRoLmg+XG4nCiAgICAgICAgJyNkZWZpbmUgU2ltcGxlTWVtYmVyRnVuY3Rpb25DYXN0KGNmbnR5LCBzZWxmLCBmdW5jKSAoeyB1bmlvbiB7IHR5cGVvZihmdW5jKSBtZW1mdW47IHZvaWQgKnB0cjsgfSBfaW47ICcKICAgICAgICAndW5pb24geyB2b2lkICpwdHI7IGNmbnR5IGNmdW47IH0gX291dDsgX2luLm1lbWZ1biA9IChmdW5jKTsgJwogICAgICAgICdfb3V0LnB0ciA9IHB0cmF1dGhfc2lnbl91bmF1dGhlbnRpY2F0ZWQocHRyYXV0aF9zdHJpcChfaW4ucHRyLCBwdHJhdXRoX2tleV9mdW5jdGlvbl9wb2ludGVyKSwgJwogICAgICAgICdwdHJhdXRoX2tleV9mdW5jdGlvbl9wb2ludGVyLCBwdHJhdXRoX3R5cGVfZGlzY3JpbWluYXRvcihjZm50eSkpOyBfb3V0LmNmdW47IH0pXG4nCiAgICAgICAgJyNlbHNlXG4nCiAgICAgICAgKyBpaWdfb2xkICsgJ1xuJwogICAgICAgICcjZW5kaWYnCiAgICApCiAgICBpaWdfZml4X3NjcmlwdCA9IFJPT1QgLyAnLmNhY2hlL2xpbnV4L2ZpeC1paWctcHRyYXV0aC5weScKICAgIGlpZ19maXhfc2NyaXB0LnBhcmVudC5ta2RpcihwYXJlbnRzPVRydWUsIGV4aXN0X29rPVRydWUpCiAgICBpaWdfZml4X3NjcmlwdC53cml0ZV90ZXh0KAogICAgICAgICdpbXBvcnQgc3lzXG5mcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGhcbicKICAgICAgICBmJ09MRCA9IHtpaWdfb2xkIXJ9XG5ORVcgPSB7aWlnX25ldyFyfVxuJwogICAgICAgICdwID0gUGF0aChzeXMuYXJndlsxXSlcbnQgPSBwLnJlYWRfdGV4dCgpXG4nCiAgICAgICAgJ2lmICJwdHJhdXRoX3R5cGVfZGlzY3JpbWluYXRvciIgbm90IGluIHQgYW5kIE9MRCBpbiB0OlxuJwogICAgICAgICcgICAgcC53cml0ZV90ZXh0KHQucmVwbGFjZShPTEQsIE5FVykpXG4nCiAgICApCiAgICBmb3IgcmVsLCBuZWVkbGUsIG91dF9leHByIGluICgKICAgICAgICAoJ2lva2l0L0RyaXZlcktpdC9NYWtlZmlsZScsCiAgICAgICAgICckKF92KSQoSUlHKSAtLWRlZiAkPCAtLWhlYWRlciAkQCAtLWltcGwgJChwYXRzdWJzdCAlLmgsJS5paWcuY3BwLCRAKSAtLWZyYW1ld29yay1uYW1lIERyaXZlcktpdCAke09USEVSX0lJR19GTEFHU30gLS0gJHtPVEhFUl9JSUdfQ0ZMQUdTfSAkKF92c3Rkb3V0KScsCiAgICAgICAgICckKHBhdHN1YnN0ICUuaCwlLmlpZy5jcHAsJEApJyksCiAgICAgICAgKCdpb2tpdC9UZXN0cy9UZXN0U2VydmljZXMvTWFrZWZpbGUnLAogICAgICAgICAnJChfdikkKElJRykgLS1kZWYgJDwgLS1oZWFkZXIgJEAgLS1pbXBsICQocGF0c3Vic3QgJS5oLCUuaWlnLmNwcC50bXAsJEApICR7T1RIRVJfSUlHX0ZMQUdTfSAtLSAke09USEVSX0lJR19DRkxBR1N9ICQoX3ZzdGRvdXQpJywKICAgICAgICAgJyQocGF0c3Vic3QgJS5oLCUuaWlnLmNwcC50bXAsJEApJyksCiAgICApOgogICAgICAgIG1rID0gWE5VIC8gcmVsCiAgICAgICAgaWYgbWsuaXNfZmlsZSgpOgogICAgICAgICAgICBtdGV4dCA9IG1rLnJlYWRfdGV4dCgpCiAgICAgICAgICAgIGlmICdmaXgtaWlnLXB0cmF1dGgucHknIG5vdCBpbiBtdGV4dCBhbmQgbmVlZGxlIGluIG10ZXh0OgogICAgICAgICAgICAgICAgbWsud3JpdGVfdGV4dChtdGV4dC5yZXBsYWNlKG5lZWRsZSwgZid7bmVlZGxlfVxuXHQkKF92KXB5dGhvbjMge2lpZ19maXhfc2NyaXB0fSB7b3V0X2V4cHJ9JywgMSkpCiAgICAgICAgICAgICAgICBpbmZvKGYncGF0Y2hlZCB7cmVsfTogZml4IGFybTY0ZSBTaW1wbGVNZW1iZXJGdW5jdGlvbkNhc3QgUEFDIGRpc2NyaW1pbmF0b3InKQogICAgaWYgKFJPT1QgLyAnYnVpbGQveG51JykuaXNfZGlyKCk6CiAgICAgICAgZm9yIGdlbmVyYXRlZCBpbiAoUk9PVCAvICdidWlsZC94bnUnKS5yZ2xvYignKi5paWcuY3BwJyk6CiAgICAgICAgICAgIGd0ZXh0ID0gZ2VuZXJhdGVkLnJlYWRfdGV4dChlcnJvcnM9J2lnbm9yZScpCiAgICAgICAgICAgIGlmICdwdHJhdXRoX3R5cGVfZGlzY3JpbWluYXRvcicgbm90IGluIGd0ZXh0IGFuZCBpaWdfb2xkIGluIGd0ZXh0OgogICAgICAgICAgICAgICAgZ2VuZXJhdGVkLndyaXRlX3RleHQoZ3RleHQucmVwbGFjZShpaWdfb2xkLCBpaWdfbmV3KSkKICAgICAgICAgICAgICAgIGluZm8oZidwYXRjaGVkIGdlbmVyYXRlZCB7Z2VuZXJhdGVkfTogYXJtNjRlIFNpbXBsZU1lbWJlckZ1bmN0aW9uQ2FzdCBQQUMnKQo=").decode()
+          if 'fix-iig-ptrauth.py' not in t:
+              if marker not in t:
+                  raise SystemExit('prepare-xnu marker not found')
+              t = t.replace(marker, addition + marker, 1)
+              np.write_text(t)
+              print('ported YouNiXNU IIG member-function PAC fix')
+          else:
+              print('prepare-xnu already has the IIG PAC fix')
+          compile(t, str(np), 'exec')
+          PY
+
       - name: Capture full compiler failure output
         run: |
           set -euo pipefail
